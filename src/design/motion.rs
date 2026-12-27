@@ -231,6 +231,10 @@ mod tests {
         s.toggle();
         let mid = s.since + Duration::from_millis(90);
         let p_before = s.progress(mid);
+        if reduce_motion() {
+            assert!((p_before - 1.0).abs() < 1e-4);
+            return;
+        }
         assert!(p_before > 0.0 && p_before < 1.0);
         s.open = false;
         s.from = p_before;
