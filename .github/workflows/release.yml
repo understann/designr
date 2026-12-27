@@ -39,11 +39,28 @@ jobs:
             dist/designr-macos-*.zip
             dist/designr-macos-*.zip.sha256
           )
+          NOTES=$(cat <<'EOF'
+          ## Install on macOS
+
+          **One-line install (recommended — avoids macOS Gatekeeper warning):**
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/understann/designr/main/scripts/install.sh | bash
+          ```
+
+          **Manual `.dmg` install:**
+          1. Download `designr-macos-arm64.dmg` below and drag `designr.app` into **Applications**.
+          2. Run once in Terminal to clear browser quarantine (unsigned open-source build):
+             ```bash
+             xattr -cr /Applications/designr.app
+             ```
+          EOF
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" \
               "${ASSETS[@]}" \
               --title "designr ${TAG}" \
+              --notes "$NOTES" \
               --generate-notes
           fi

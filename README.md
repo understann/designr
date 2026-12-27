@@ -15,9 +15,21 @@ A native macOS slide and visual content design studio built with **Rust + GPUI**
 - **Native Streaming AI Chat & Skills**: Switch between `agy`, `claude`, and `codex`, pick models & reasoning effort, attach `SKILL.md` design skills (`/`), and control execution with inline **Plan / Edit / Auto / Turbo** permission modes.
 - **Built-in Update Checker**: Check GitHub Releases from **Settings → General → Version & Updates** and install new macOS builds in one click.
 
-## Download
+## Download & Install (macOS)
 
-Download **`designr-macos-arm64.dmg`** from [GitHub Releases](https://github.com/understann/designr/releases), open the disk image, and drag **`designr.app`** into **Applications**.
+### One-Line Install (Recommended — no Gatekeeper warning)
+```bash
+curl -fsSL https://raw.githubusercontent.com/understann/designr/main/scripts/install.sh | bash
+```
+Then launch with `open -a designr` (or from Spotlight / Applications).
+
+### Manual `.dmg` Install
+1. Download **`designr-macos-arm64.dmg`** from [GitHub Releases](https://github.com/understann/designr/releases).
+2. Open the disk image and drag **`designr.app`** into **Applications**.
+3. Because `designr` is a free open-source build without a paid Apple Developer ID certificate, clear macOS's browser quarantine flag once before first launch:
+   ```bash
+   xattr -cr /Applications/designr.app
+   ```
 
 > A companion `designr-macos-arm64.zip` archive is also attached to each release for silent in-app one-click updates.
 
