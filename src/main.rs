@@ -6,6 +6,7 @@ mod inspector;
 mod left_rail;
 mod settings_modal;
 mod slide_strip;
+mod updater;
 mod workspace;
 
 use gpui::{

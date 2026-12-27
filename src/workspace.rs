@@ -6,6 +6,10 @@ use crate::inspector;
 use crate::left_rail;
 use crate::settings_modal;
 use crate::slide_strip;
+use crate::updater::{
+    CURRENT_VERSION, UpdateStatus, check_for_updates as fetch_latest_release,
+    download_and_install_update, relaunch_app,
+};
 use deisgnr_agent::{
     AgentKind, AgentProvider, AgentPtySession, ChatEvent, ChatMessage, ChatRole, ChatTurnHandle,
     CliUsageReport, PermissionMode, PromptContext, Skill, StepStatus, TerminalSnapshot, ToolStep,
@@ -199,6 +203,8 @@ pub struct DeisgnrWorkspace {
     pub cli_usage_reports: Vec<CliUsageReport>,
     pub usage_selected_cli: AgentKind,
     pub usage_loading: bool,
+    pub auto_check_updates: bool,
+    pub update_status: UpdateStatus,
     pub text_all_selected: bool,
 
     pub handle: ProjectHandle,
@@ -294,7 +300,7 @@ impl DeisgnrWorkspace {
 
         let skills = discover_skills(&handle.root);
 
-        let ws = Self {
+        let mut ws = Self {
             route: initial_route,
             home_section: HomeSection::All,
             home_search: String::new(),
@@ -311,6 +317,8 @@ impl DeisgnrWorkspace {
             cli_usage_reports: Vec::new(),
             usage_selected_cli: AgentKind::Antigravity,
             usage_loading: false,
+            auto_check_updates: true,
+            update_status: UpdateStatus::Idle,
             text_all_selected: false,
             handle,
             deck,
@@ -366,6 +374,9 @@ impl DeisgnrWorkspace {
         };
 
         ws.start_background_ticker(cx);
+        if ws.auto_check_updates {
+            ws.check_for_updates(cx);
+        }
         ws
     }
 
@@ -906,6 +917,75 @@ impl DeisgnrWorkspace {
             });
         })
         .detach();
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { fetch_latest_release() })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.update_status = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateStatus::Available(release) = self.update_status.clone() else {
+            return;
+        };
+        if release.asset_url.is_none() {
+            let _ = std::process::Command::new("open")
+                .arg(&release.html_url)
+                .spawn();
+            return;
+        }
+        let ver = release.version.clone();
+        self.update_status = UpdateStatus::Downloading {
+            version: ver.clone(),
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { download_and_install_update(&release) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                match res {
+                    Ok(launch_path) => {
+                        ws.update_status = UpdateStatus::ReadyToRestart {
+                            version: ver.clone(),
+                            launch_path,
+                        };
+                        ws.push_toast(format!("Updated to v{ver}. Click Restart to apply."));
+                    }
+                    Err(e) => {
+                        ws.update_status = UpdateStatus::Error(format!("{e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn restart_to_apply_update(&self) {
+        if let UpdateStatus::ReadyToRestart { launch_path, .. } = &self.update_status {
+            relaunch_app(launch_path);
+        }
+    }
+
+    pub fn app_version(&self) -> &'static str {
+        CURRENT_VERSION
     }
 
     pub fn open_create_modal(&mut self, format: DesignFormat) {

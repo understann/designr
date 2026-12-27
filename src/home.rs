@@ -1,6 +1,7 @@
 use crate::canvas;
 use crate::design::{Icon, Palette, components, geo, icon, shadow};
 use crate::settings_modal;
+use crate::updater::UpdateStatus;
 use crate::workspace::{DeisgnrWorkspace, HomeSection, InputFocus};
 use deisgnr_core::DesignFormat;
 use gpui::{
@@ -167,8 +168,13 @@ pub fn render_home_page(
                                 })),
                         ),
                 )
-                // Bottom Settings trigger
-                .child(
+                // Bottom Settings trigger (with subtle update pill when a newer release exists)
+                .child({
+                    let update_tag = match &ws.update_status {
+                        UpdateStatus::Available(rel) => Some(rel.tag_name.clone()),
+                        UpdateStatus::ReadyToRestart { version, .. } => Some(format!("v{version}")),
+                        _ => None,
+                    };
                     div()
                         .id("home-settings-btn")
                         .h(px(34.0))
@@ -182,15 +188,34 @@ pub fn render_home_page(
                         }))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(icon(Icon::Settings, 15.0, Palette::muted_foreground()))
+                        .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .text_color(Palette::foreground())
-                                .child("Settings"),
-                        ),
-                ),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon(Icon::Settings, 15.0, Palette::muted_foreground()))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(Palette::foreground())
+                                        .child("Settings"),
+                                ),
+                        )
+                        .when_some(update_tag, |d, tag| {
+                            d.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.5))
+                                    .rounded(px(8.0))
+                                    .bg(Palette::selection_blue())
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(Palette::primary_foreground())
+                                    .child(tag),
+                            )
+                        })
+                }),
         )
         // Main content plane
         .child(

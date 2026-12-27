@@ -1,4 +1,4 @@
-use crate::design::{Icon, Palette, components, geo, icon, shadow, tokens};
+use crate::design::{Icon, Palette, geo, icon, shadow, tokens};
 use crate::workspace::{AiMode, ComposerMenu, DeisgnrWorkspace, InputFocus};
 use deisgnr_agent::{ChatRole, PermissionMode, StepStatus};
 use gpui::{

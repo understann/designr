@@ -1,4 +1,5 @@
 use crate::design::{Icon, Palette, components, geo, icon, shadow, tokens};
+use crate::updater::UpdateStatus;
 use crate::workspace::{DeisgnrWorkspace, SettingsTab};
 use deisgnr_agent::{AgentKind, PermissionMode};
 use gpui::{
@@ -323,16 +324,243 @@ fn render_general_tab(
         )
         .child(
             setting_card(
-                "App version",
-                "Native Rust + GPUI macOS studio (designr)",
+                "Automatic check for updates",
+                "Check GitHub Releases quietly on startup and notify when a newer version is ready.",
             )
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .font_family("Menlo")
-                    .text_color(Palette::muted_foreground())
-                    .child("0.1.0"),
+                    .id("toggle-auto-updates")
+                    .w(px(38.0))
+                    .h(px(22.0))
+                    .rounded(px(11.0))
+                    .p(px(2.0))
+                    .bg(if ws.auto_check_updates {
+                        Palette::selection_blue()
+                    } else {
+                        Palette::secondary()
+                    })
+                    .border_1()
+                    .border_color(if ws.auto_check_updates {
+                        Palette::selection_blue()
+                    } else {
+                        Palette::border()
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(!ws.auto_check_updates, |d| d.justify_start())
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.auto_check_updates = !ws.auto_check_updates;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(8.0))
+                            .bg(Palette::background()),
+                    ),
             ),
+        )
+        .child(render_updates_card(ws, cx))
+}
+
+fn render_updates_card(
+    ws: &DeisgnrWorkspace,
+    cx: &mut Context<DeisgnrWorkspace>,
+) -> impl IntoElement {
+    let current = ws.app_version();
+    let (status_text, status_color) = match &ws.update_status {
+        UpdateStatus::Idle => (format!("v{current}"), Palette::muted_foreground()),
+        UpdateStatus::Checking => ("Checking GitHub Releases…".into(), Palette::selection_blue()),
+        UpdateStatus::UpToDate { checked_version } => (
+            format!("Up to date (v{checked_version})"),
+            Palette::success(),
+        ),
+        UpdateStatus::NoReleasesYet => (
+            format!("v{current} · No releases published yet"),
+            Palette::muted_foreground(),
+        ),
+        UpdateStatus::Available(rel) => (
+            format!("Update available: {}", rel.tag_name),
+            Palette::selection_blue(),
+        ),
+        UpdateStatus::Downloading { version } => (
+            format!("Downloading & installing v{version}…"),
+            Palette::selection_blue(),
+        ),
+        UpdateStatus::ReadyToRestart { version, .. } => (
+            format!("v{version} installed — restart to apply"),
+            Palette::success(),
+        ),
+        UpdateStatus::Error(err) => (err.clone(), Palette::destructive()),
+    };
+
+    let checking = matches!(
+        ws.update_status,
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+    );
+
+    div()
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(Palette::popover())
+        .border_1()
+        .border_color(Palette::border())
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(Palette::foreground())
+                                .child(format!("Version & Updates (v{current})")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(status_color)
+                                .child(status_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("btn-check-updates")
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .rounded(geo::radius_control())
+                        .border_1()
+                        .border_color(Palette::input())
+                        .bg(Palette::background())
+                        .hover(|s| s.bg(Palette::accent_hover()))
+                        .cursor_pointer()
+                        .opacity(if checking { 0.6 } else { 1.0 })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.check_for_updates(cx);
+                            cx.notify();
+                        }))
+                        .child(icon(Icon::RefreshCw, 12.0, Palette::foreground()))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(Palette::foreground())
+                                .child("Check for Updates"),
+                        ),
+                ),
+        )
+        .when_some(
+            match &ws.update_status {
+                UpdateStatus::Available(rel) => Some(rel.clone()),
+                _ => None,
+            },
+            |d, rel| {
+                let has_asset = rel.asset_url.is_some();
+                let open_url = rel.html_url.clone();
+                let preview = if rel.body.len() > 220 {
+                    format!("{}…", &rel.body[..220])
+                } else {
+                    rel.body.clone()
+                };
+                d.child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(Palette::secondary())
+                        .border_1()
+                        .border_color(Palette::selection_blue())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .when(!preview.is_empty(), |box_el| {
+                            box_el.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Palette::foreground())
+                                    .child(preview),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("btn-install-update")
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(geo::radius_control())
+                                        .bg(Palette::primary())
+                                        .hover(|s| s.opacity(0.9))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.install_available_update(cx);
+                                            cx.notify();
+                                        }))
+                                        .child(icon(
+                                            Icon::Download,
+                                            13.0,
+                                            Palette::primary_foreground(),
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(Palette::primary_foreground())
+                                                .child(if has_asset {
+                                                    format!("Download & Update ({})", rel.tag_name)
+                                                } else {
+                                                    format!("Open Release ({})", rel.tag_name)
+                                                }),
+                                        ),
+                                )
+                                .when(has_asset, |row| {
+                                    row.child(
+                                        components::outline_button(
+                                            "btn-release-notes",
+                                            "Release Notes",
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, _| {
+                                            let _ = std::process::Command::new("open")
+                                                .arg(&open_url)
+                                                .spawn();
+                                        })),
+                                    )
+                                }),
+                        ),
+                )
+            },
+        )
+        .when(
+            matches!(ws.update_status, UpdateStatus::ReadyToRestart { .. }),
+            |d| {
+                d.child(
+                    components::primary_button("btn-restart-update", "Restart & Apply Update")
+                        .on_click(cx.listener(|ws, _, _, _| {
+                            ws.restart_to_apply_update();
+                        })),
+                )
+            },
         )
 }
 
