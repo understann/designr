@@ -61,9 +61,29 @@ EOF
 # Ad-hoc sign so macOS Gatekeeper handles local launches cleanly
 codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
 
+# 1. Primary installer: macOS .dmg with drag-to-Applications symlink
+DMG_STAGE="${DIST_DIR}/dmg-stage"
+DMG_NAME="designr-macos-${ARCH}.dmg"
+rm -rf "$DMG_STAGE"
+mkdir -p "$DMG_STAGE"
+cp -R "$APP_DIR" "${DMG_STAGE}/designr.app"
+ln -s /Applications "${DMG_STAGE}/Applications"
+
+hdiutil create \
+  -volname "designr" \
+  -srcfolder "$DMG_STAGE" \
+  -ov \
+  -format UDZO \
+  "${DIST_DIR}/${DMG_NAME}"
+rm -rf "$DMG_STAGE"
+(cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+
+# 2. Companion .zip archive for silent in-app auto-updates
 ZIP_NAME="designr-macos-${ARCH}.zip"
 (cd "$DIST_DIR" && ditto -c -k --sequesterRsrc --keepParent "designr.app" "$ZIP_NAME")
 (cd "$DIST_DIR" && shasum -a 256 "$ZIP_NAME" > "${ZIP_NAME}.sha256")
 
-echo "Packaged: ${DIST_DIR}/${ZIP_NAME}"
-cat "${DIST_DIR}/${ZIP_NAME}.sha256"
+echo "Packaged:"
+echo "  ${DIST_DIR}/${DMG_NAME}"
+echo "  ${DIST_DIR}/${ZIP_NAME}"
+cat "${DIST_DIR}/${DMG_NAME}.sha256" "${DIST_DIR}/${ZIP_NAME}.sha256"

@@ -33,12 +33,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          ASSETS=(
+            dist/designr-macos-*.dmg
+            dist/designr-macos-*.dmg.sha256
+            dist/designr-macos-*.zip
+            dist/designr-macos-*.zip.sha256
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/designr-macos-*.zip dist/designr-macos-*.zip.sha256 --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" \
-              dist/designr-macos-*.zip \
-              dist/designr-macos-*.zip.sha256 \
+              "${ASSETS[@]}" \
               --title "designr ${TAG}" \
               --generate-notes
           fi

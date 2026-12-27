@@ -17,7 +17,9 @@ A native macOS slide and visual content design studio built with **Rust + GPUI**
 
 ## Download
 
-Download the latest macOS release from [GitHub Releases](https://github.com/understann/designr/releases), unzip `designr-macos-arm64.zip`, and drag **`designr.app`** to `/Applications`.
+Download **`designr-macos-arm64.dmg`** from [GitHub Releases](https://github.com/understann/designr/releases), open the disk image, and drag **`designr.app`** into **Applications**.
+
+> A companion `designr-macos-arm64.zip` archive is also attached to each release for silent in-app one-click updates.
 
 ## Build from Source
 
