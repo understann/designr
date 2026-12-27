@@ -1,0 +1,34 @@
+[workspace]
+members = [
+    ".",
+    "crates/deisgnr_core",
+    "crates/deisgnr_agent",
+    "crates/deisgnr_cli",
+]
+resolver = "2"
+
+[package]
+name = "deisgnr"
+version = "0.1.0"
+edition = "2024"
+description = "Native macOS AI + Human slide design studio built with Rust and GPUI"
+
+[[bin]]
+name = "designr"
+path = "src/main.rs"
+
+[dependencies]
+deisgnr_core = { path = "crates/deisgnr_core" }
+deisgnr_agent = { path = "crates/deisgnr_agent" }
+anyhow = "1.0"
+dirs = "6.0"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+notify = { version = "8.0", default-features = false, features = ["macos_fsevent"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.16", features = ["v4"] }
+web-time = "1.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
