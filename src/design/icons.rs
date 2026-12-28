@@ -39,6 +39,9 @@ pub enum Icon {
     EyeOff,
     Lock,
     Unlock,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
 }
 
 impl Icon {
@@ -79,6 +82,9 @@ impl Icon {
             Icon::EyeOff => "icons/eye-off.svg",
             Icon::Lock => "icons/lock.svg",
             Icon::Unlock => "icons/unlock.svg",
+            Icon::AlignLeft => "icons/align-left.svg",
+            Icon::AlignCenter => "icons/align-center.svg",
+            Icon::AlignRight => "icons/align-right.svg",
         }
     }
 
@@ -119,6 +125,9 @@ impl Icon {
             Icon::EyeOff => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>"#,
             Icon::Lock => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"#,
             Icon::Unlock => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.46-2"/></svg>"#,
+            Icon::AlignLeft => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>"#,
+            Icon::AlignCenter => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="5" y1="18" x2="19" y2="18"/></svg>"#,
+            Icon::AlignRight => r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="6" y1="18" x2="20" y2="18"/></svg>"#,
         }
     }
 
@@ -158,6 +167,9 @@ impl Icon {
         Icon::EyeOff,
         Icon::Lock,
         Icon::Unlock,
+        Icon::AlignLeft,
+        Icon::AlignCenter,
+        Icon::AlignRight,
     ];
 }
 

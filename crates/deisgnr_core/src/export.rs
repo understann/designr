@@ -345,10 +345,44 @@ pub fn render_slide_svg(deck: &Deck, slide: &Slide, project_root: Option<&Path>)
     )
 }
 
+/// Render a slide background `Fill` (solid or linear gradient) as a standalone SVG.
+pub fn render_background_svg(bg: &Fill, w: f32, h: f32) -> String {
+    let w = w.max(1.0);
+    let h = h.max(1.0);
+    match bg {
+        Fill::Solid { color } => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}"><rect x="0" y="0" width="{w}" height="{h}" fill="{color}" /></svg>"#
+        ),
+        Fill::LinearGradient {
+            from,
+            to,
+            angle_deg,
+        } => {
+            let rad = angle_deg.to_radians();
+            let x2 = 50.0 + 50.0 * rad.cos();
+            let y2 = 50.0 + 50.0 * rad.sin();
+            let x1 = 100.0 - x2;
+            let y1 = 100.0 - y2;
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}">
+<defs>
+  <linearGradient id="bg_g" x1="{x1:.1}%" y1="{y1:.1}%" x2="{x2:.1}%" y2="{y2:.1}%">
+    <stop offset="0%" stop-color="{from}" />
+    <stop offset="100%" stop-color="{to}" />
+  </linearGradient>
+</defs>
+<rect x="0" y="0" width="{w}" height="{h}" fill="url(#bg_g)" />
+</svg>"#
+            )
+        }
+    }
+}
+
 /// Render a single `Element` (Shape or ImageFrame) into a standalone transparent SVG
 /// sized to `(el.w, el.h)` for crisp live-canvas rasterization.
 pub fn render_single_element_svg(el: &Element, project_root: Option<&Path>) -> String {
     let mut local_el = el.clone();
+    let rot = local_el.rotation;
     local_el.x = 0.0;
     local_el.y = 0.0;
     local_el.rotation = 0.0;
@@ -467,15 +501,23 @@ pub fn render_single_element_svg(el: &Element, project_root: Option<&Path>) -> S
         _ => {}
     }
 
+    let lw = local_el.w.max(1.0);
+    let lh = local_el.h.max(1.0);
+    let wrapped_body = if rot.abs() > 0.01 {
+        format!(
+            r#"<g transform="rotate({rot:.2} {:.2} {:.2})">{body}</g>"#,
+            lw / 2.0,
+            lh / 2.0
+        )
+    } else {
+        body
+    };
+
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" viewBox="0 0 {:.0} {:.0}">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{lw:.0}" height="{lh:.0}" viewBox="0 0 {lw:.0} {lh:.0}">
 <defs>{defs}</defs>
-{body}
-</svg>"#,
-        local_el.w.max(1.0),
-        local_el.h.max(1.0),
-        local_el.w.max(1.0),
-        local_el.h.max(1.0)
+{wrapped_body}
+</svg>"#
     )
 }
 

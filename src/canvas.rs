@@ -18,6 +18,11 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         Fill::Solid { color } => tokens::parse_hex(color),
         Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
     };
+    let bg_grad_img = matches!(slide.background, Fill::LinearGradient { .. })
+        .then(|| {
+            element_cache::slide_background_image(&slide.background, ws.deck.width, ws.deck.height)
+        })
+        .flatten();
 
     let selected_id = ws.selected_id.clone();
     let inline_editing = ws.input_focus == InputFocus::InlineText;
@@ -171,14 +176,22 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
                         cx.notify();
                     }
                 }))
+                .when_some(bg_grad_img, |d, grad| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(img(grad).size_full().object_fit(ObjectFit::Fill)),
+                    )
+                })
                 .children(elements)
                 .when_some(snap_x_line, |d, line| d.child(line))
                 .when_some(snap_y_line, |d, line| d.child(line)),
         )
 }
 
-/// Renders a crisp, real-detail miniature 16:9 thumbnail of a slide (real scaled text,
-/// shapes, badges, and clipped local ImageFrame photos) for the bottom slide strip and Home cards.
+/// Renders a pixel-accurate miniature thumbnail of a slide via cached `render_slide_svg`
+/// rasterization (matching gradients, typography, shapes, frames, and rotation 1:1 with export).
 pub fn render_slide_thumbnail(
     slide: &deisgnr_core::Slide,
     deck_w: f32,
@@ -187,220 +200,32 @@ pub fn render_slide_thumbnail(
     thumb_h: f32,
     project_root: Option<&std::path::Path>,
 ) -> gpui::Div {
-    let scale = (thumb_w / deck_w.max(1.0)).min(thumb_h / deck_h.max(1.0));
     let bg_color = match &slide.background {
         Fill::Solid { color } => tokens::parse_hex(color),
         Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
     };
 
-    let children = slide.elements.iter().filter(|e| e.visible).map(|el| {
-        let x = el.x * scale;
-        let y = el.y * scale;
-        let w = (el.w * scale).max(2.0);
-        let h = (el.h * scale).max(2.0);
-
-        let inner = match &el.kind {
-            ElementKind::Text {
-                content,
-                font_family,
-                font_size,
-                font_weight,
-                color,
-                align,
-                ..
-            } => {
-                let weight = match *font_weight {
-                    0..=450 => gpui::FontWeight::NORMAL,
-                    451..=600 => gpui::FontWeight::MEDIUM,
-                    601..=699 => gpui::FontWeight::SEMIBOLD,
-                    _ => gpui::FontWeight::BOLD,
-                };
-                let px_size = (font_size * scale).max(3.5);
-                let mut t = div()
-                    .size_full()
-                    .font_family(font_family.clone())
-                    .text_size(px(px_size))
-                    .line_height(px((px_size * 1.14).max(4.2)))
-                    .font_weight(weight)
-                    .text_color(tokens::parse_hex(color))
-                    .overflow_hidden();
-                t = match align {
-                    TextAlign::Left => t.text_left(),
-                    TextAlign::Center => t.text_center(),
-                    TextAlign::Right => t.text_right(),
-                };
-                t.child(content.clone())
-            }
-            ElementKind::Shape {
-                shape,
-                fill,
-                stroke,
-                corner_radius,
-            } => {
-                if !matches!(
-                    shape,
-                    ShapeKind::Rect
-                        | ShapeKind::RoundedRect
-                        | ShapeKind::Pill
-                        | ShapeKind::Ellipse
-                        | ShapeKind::Line
-                ) {
-                    if let Some(rendered) =
-                        element_cache::rasterized_element_image(el, w, h, project_root)
-                    {
-                        return div()
-                            .absolute()
-                            .left(px(x))
-                            .top(px(y))
-                            .w(px(w))
-                            .h(px(h))
-                            .opacity(el.opacity.clamp(0.0, 1.0))
-                            .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
-                    }
-                }
-                let bg = match fill {
-                    Fill::Solid { color } => tokens::parse_hex(color),
-                    Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
-                };
-                let mut box_el = div().size_full().bg(bg);
-                match shape {
-                    ShapeKind::Rect => box_el = box_el.rounded(px(*corner_radius * scale)),
-                    ShapeKind::RoundedRect => {
-                        box_el = box_el.rounded(px((w.min(h) * 0.18).max(*corner_radius * scale)))
-                    }
-                    ShapeKind::Pill => box_el = box_el.rounded(px(w.min(h) / 2.0)),
-                    ShapeKind::Ellipse => box_el = box_el.rounded(px(w.max(h) / 2.0)),
-                    ShapeKind::Line => {
-                        box_el = div()
-                            .w_full()
-                            .h(px(1.0))
-                            .mt(px(h / 2.0))
-                            .bg(stroke
-                                .as_ref()
-                                .map(|s| tokens::parse_hex(&s.color))
-                                .unwrap_or_else(Palette::foreground));
-                    }
-                    _ => {}
-                }
-                if let Some(st) = stroke {
-                    if !matches!(shape, ShapeKind::Line) {
-                        box_el = box_el.border_1().border_color(tokens::parse_hex(&st.color));
-                    }
-                }
-                box_el
-            }
-            ElementKind::Badge {
-                label,
-                bg,
-                fg,
-                border,
-                radius,
-            } => div()
-                .size_full()
-                .rounded(px(*radius * scale))
-                .bg(tokens::parse_hex(bg))
-                .border_1()
-                .border_color(tokens::parse_hex(border))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px((18.0 * scale).max(3.2)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(tokens::parse_hex(fg))
-                .child(label.clone()),
-            ElementKind::ImageFrame {
-                mask,
-                src,
-                fit,
-                corner_radius,
-                border,
-                ..
-            } => {
-                let is_simple_mask = matches!(
-                    mask,
-                    FrameMask::Rect
-                        | FrameMask::RoundedRect
-                        | FrameMask::Circle
-                        | FrameMask::Squircle
-                        | FrameMask::Arch
-                        | FrameMask::Pill
-                );
-                let resolved = src.as_deref().and_then(|s| {
-                    let p = std::path::PathBuf::from(s);
-                    let full = if p.is_absolute() {
-                        p
-                    } else if let Some(root) = project_root {
-                        root.join(p)
-                    } else {
-                        p
-                    };
-                    full.exists().then_some(full)
-                });
-
-                if !is_simple_mask || resolved.is_none() {
-                    if let Some(rendered) =
-                        element_cache::rasterized_element_image(el, w, h, project_root)
-                    {
-                        div()
-                            .size_full()
-                            .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
-                    } else {
-                        div().size_full().bg(tokens::parse_hex("#EAECEF"))
-                    }
-                } else {
-                    let mut frame = div()
-                        .size_full()
-                        .overflow_hidden()
-                        .bg(tokens::parse_hex("#EAECEF"));
-
-                    frame = match mask {
-                        FrameMask::Rect => frame,
-                        FrameMask::RoundedRect => frame.rounded(px(*corner_radius * scale)),
-                        FrameMask::Circle | FrameMask::Pill => frame.rounded(px(w.min(h) / 2.0)),
-                        FrameMask::Squircle => {
-                            frame.rounded(px((w.min(h) * 0.28).max(*corner_radius * scale)))
-                        }
-                        FrameMask::Arch => {
-                            let r = px((w / 2.0).min(h));
-                            frame.rounded_tl(r).rounded_tr(r)
-                        }
-                        _ => frame,
-                    };
-                    if let Some(st) = border {
-                        frame = frame.border_1().border_color(tokens::parse_hex(&st.color));
-                    }
-
-                    if let Some(img_path) = resolved {
-                        let obj_fit = match fit {
-                            ImageFit::Cover => ObjectFit::Cover,
-                            ImageFit::Contain => ObjectFit::Contain,
-                        };
-                        frame.child(img(img_path).size_full().object_fit(obj_fit))
-                    } else {
-                        frame
-                    }
-                }
-            }
-        };
-
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .opacity(el.opacity.clamp(0.0, 1.0))
-            .child(inner)
-    });
+    if let Some(rendered) = element_cache::slide_thumbnail_image(
+        slide,
+        deck_w,
+        deck_h,
+        thumb_w,
+        thumb_h,
+        project_root,
+    ) {
+        return div()
+            .w(px(thumb_w))
+            .h(px(thumb_h))
+            .bg(bg_color)
+            .overflow_hidden()
+            .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+    }
 
     div()
         .w(px(thumb_w))
         .h(px(thumb_h))
         .bg(bg_color)
-        .relative()
         .overflow_hidden()
-        .children(children)
 }
 
 /// Clean, non-interactive 16:9 slide renderer for full-window Present Mode.
@@ -415,6 +240,11 @@ pub fn render_present_stage(
         Fill::Solid { color } => tokens::parse_hex(color),
         Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
     };
+    let bg_grad_img = matches!(slide.background, Fill::LinearGradient { .. })
+        .then(|| {
+            element_cache::slide_background_image(&slide.background, ws.deck.width, ws.deck.height)
+        })
+        .flatten();
 
     let elements: Vec<_> = slide
         .elements
@@ -446,6 +276,14 @@ pub fn render_present_stage(
         .shadow(shadow::slide_paper())
         .relative()
         .overflow_hidden()
+        .when_some(bg_grad_img, |d, grad| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(img(grad).size_full().object_fit(ObjectFit::Fill)),
+            )
+        })
         .children(elements)
 }
 
@@ -465,6 +303,7 @@ fn render_element_visual(
             font_weight,
             color,
             align,
+            line_height,
             ..
         } => {
             let weight = match *font_weight {
@@ -478,13 +317,16 @@ fn render_element_visual(
             } else {
                 content.clone()
             };
+            // Scale strictly linearly with stage_scale so opening/closing sidebars never reflows text
+            let scaled_fs = (font_size * scale).max(1.0);
+            let scaled_lh = (scaled_fs * line_height.max(0.8)).max(1.0);
             let mut inner = div()
                 .size_full()
                 .font_family(font_family.clone())
-                .text_size(px((font_size * scale).max(9.0)))
+                .text_size(px(scaled_fs))
                 .font_weight(weight)
                 .text_color(tokens::parse_hex(color))
-                .line_height(px((font_size * scale * 1.18).max(11.0)))
+                .line_height(px(scaled_lh))
                 .overflow_hidden();
 
             inner = match align {
@@ -500,14 +342,16 @@ fn render_element_visual(
             stroke,
             corner_radius,
         } => {
-            if !matches!(
+            let needs_svg = !matches!(
                 shape,
                 ShapeKind::Rect
                     | ShapeKind::RoundedRect
                     | ShapeKind::Pill
                     | ShapeKind::Ellipse
                     | ShapeKind::Line
-            ) {
+            ) || matches!(fill, Fill::LinearGradient { .. })
+                || el.rotation.abs() > 0.01;
+            if needs_svg {
                 if let Some(rendered) =
                     element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
                 {
@@ -535,10 +379,14 @@ fn render_element_visual(
                     box_el = box_el.rounded(px(w.max(h) / 2.0));
                 }
                 ShapeKind::Line => {
+                    let line_h = stroke
+                        .as_ref()
+                        .map(|s| (s.width * scale).max(1.0))
+                        .unwrap_or((2.0 * scale).max(1.0));
                     box_el = div()
                         .w_full()
-                        .h(px(2.0))
-                        .mt(px(h / 2.0))
+                        .h(px(line_h))
+                        .mt(px((h - line_h).max(0.0) / 2.0))
                         .bg(stroke
                             .as_ref()
                             .map(|s| tokens::parse_hex(&s.color))
@@ -548,7 +396,9 @@ fn render_element_visual(
             }
             if let Some(st) = stroke {
                 if !matches!(shape, ShapeKind::Line) {
-                    box_el = box_el.border_1().border_color(tokens::parse_hex(&st.color));
+                    box_el = box_el
+                        .border(px((st.width * scale).max(0.5)))
+                        .border_color(tokens::parse_hex(&st.color));
                 }
             }
             box_el
@@ -568,7 +418,7 @@ fn render_element_visual(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px((18.0 * scale).max(9.0)))
+            .text_size(px((18.0 * scale).max(1.0)))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(tokens::parse_hex(fg))
             .child(label.clone()),

@@ -1308,9 +1308,14 @@ fn render_layers_tab_body(
                 .child("Overlapping"),
         );
 
+    let slide_bg = match &slide.background {
+        Fill::Solid { color } => tokens::parse_hex(color),
+        Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
+    };
+
     // Elements listed from front (highest index) to back (index 0)
     let mut rows: Vec<gpui::AnyElement> = Vec::new();
-    for (idx, el) in slide.elements.iter().enumerate().rev() {
+    for (_idx, el) in slide.elements.iter().enumerate().rev() {
         if filter == LayersFilter::Overlapping {
             if let Some(sel) = &selected_el {
                 if el.id != sel.id && !elements_overlap(sel, el) {
@@ -1323,12 +1328,8 @@ fn render_layers_tab_body(
         let id_select = el.id.clone();
         let id_drag = el.id.clone();
         let id_drop = el.id.clone();
-        let id_up = el.id.clone();
-        let id_down = el.id.clone();
         let id_vis = el.id.clone();
         let drag_label = el.name.clone();
-        let can_up = idx + 1 < total;
-        let can_down = idx > 0;
         let visible = el.visible;
 
         let preview: gpui::AnyElement = match &el.kind {
@@ -1339,16 +1340,17 @@ fn render_layers_tab_body(
                 };
                 let path = SharedString::from(format!("shapes/{}.svg", shape.slug()));
                 div()
-                    .w(px(30.0))
-                    .h(px(30.0))
+                    .w(px(34.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
                     .rounded(px(6.0))
-                    .bg(Palette::popover())
+                    .bg(slide_bg)
                     .border_1()
                     .border_color(Palette::border())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(svg().path(path).size(px(20.0)).text_color(swatch_color))
+                    .child(svg().path(path).size(px(18.0)).text_color(swatch_color))
                     .into_any_element()
             }
             ElementKind::ImageFrame { mask, src, .. } => {
@@ -1359,8 +1361,9 @@ fn render_layers_tab_body(
                 let has_resolved = resolved.is_some();
                 let thumb = element_cache::frame_thumbnail(*mask);
                 div()
-                    .w(px(30.0))
-                    .h(px(30.0))
+                    .w(px(34.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
                     .rounded(px(6.0))
                     .overflow_hidden()
                     .bg(Palette::popover())
@@ -1379,38 +1382,37 @@ fn render_layers_tab_body(
                     })
                     .into_any_element()
             }
-            ElementKind::Text { content, color, .. } => {
-                let snippet: String = content.replace('\n', " ").chars().take(14).collect();
-                div()
-                    .px(px(6.0))
-                    .h(px(26.0))
-                    .rounded(px(5.0))
-                    .bg(Palette::popover())
-                    .border_1()
-                    .border_color(Palette::border())
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(tokens::parse_hex(color))
-                    .child(if snippet.is_empty() {
-                        "Text".into()
-                    } else {
-                        snippet
-                    })
-                    .into_any_element()
-            }
-            ElementKind::Badge { label, bg, fg, .. } => div()
-                .px(px(7.0))
-                .h(px(22.0))
-                .rounded(px(11.0))
-                .bg(tokens::parse_hex(bg))
+            ElementKind::Text { color, .. } => div()
+                .w(px(34.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .bg(slide_bg)
+                .border_1()
+                .border_color(Palette::border())
                 .flex()
                 .items_center()
-                .text_size(px(9.5))
+                .justify_center()
+                .text_size(px(11.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(tokens::parse_hex(color))
+                .child("Aa")
+                .into_any_element(),
+            ElementKind::Badge { bg, fg, .. } => div()
+                .w(px(34.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .bg(tokens::parse_hex(bg))
+                .border_1()
+                .border_color(Palette::border())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(9.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(tokens::parse_hex(fg))
-                .child(label.clone())
+                .child("TAG")
                 .into_any_element(),
         };
 
@@ -1418,7 +1420,7 @@ fn render_layers_tab_body(
             div()
                 .id(SharedString::from(format!("layer-row-{}", el.id)))
                 .w_full()
-                .h(px(46.0))
+                .h(px(44.0))
                 .px(px(8.0))
                 .rounded(px(9.0))
                 .bg(if is_selected {
@@ -1446,7 +1448,9 @@ fn render_layers_tab_body(
                     cx.new(|_| DragLayerPreview(lbl))
                 })
                 .drag_over::<DraggedLayer>(|s, _, _, _| {
-                    s.border_2().border_color(Palette::selection_blue())
+                    s.border_t_2()
+                        .border_color(Palette::selection_blue())
+                        .bg(Palette::selection_fill())
                 })
                 .on_drop(cx.listener(move |ws, dragged: &DraggedLayer, _, cx| {
                     ws.move_layer_to_target(&dragged.0, &id_drop);
@@ -1459,111 +1463,65 @@ fn render_layers_tab_body(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
-                // Left: Grip handle + preview + name
+                .gap(px(8.0))
+                // Left: Grip handle + contrast-aware preview + single-line truncated name
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(px(8.0))
                         .flex_1()
+                        .min_w_0()
                         .overflow_hidden()
-                        .child(icon(Icon::GripVertical, 14.0, Palette::muted_foreground()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(icon(Icon::GripVertical, 14.0, Palette::muted_foreground())),
+                        )
                         .child(preview)
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.0))
                                 .font_weight(if is_selected {
                                     gpui::FontWeight::SEMIBOLD
                                 } else {
                                     gpui::FontWeight::MEDIUM
                                 })
                                 .text_color(Palette::foreground())
-                                .overflow_hidden()
                                 .child(el.name.clone()),
                         ),
                 )
-                // Right: Move up/down + Visibility toggle
+                // Right: Visibility toggle only (reordering is drag-and-drop)
                 .child(
                     div()
+                        .id(SharedString::from(format!("layer-vis-{}", el.id)))
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex_shrink_0()
+                        .rounded(px(5.0))
+                        .hover(|s| s.bg(Palette::accent_hover()))
+                        .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("layer-up-{}", el.id)))
-                                .w(px(20.0))
-                                .h(px(22.0))
-                                .rounded(px(4.0))
-                                .when(can_up, |d| d.hover(|s| s.bg(Palette::accent_hover())).cursor_pointer())
-                                .when(!can_up, |d| d.opacity(0.3))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .text_color(Palette::muted_foreground())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |ws, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if can_up {
-                                            ws.reorder_element_by_id(&id_up, true);
-                                            cx.notify();
-                                        }
-                                    }),
-                                )
-                                .child("↑"),
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |ws, _, _, cx| {
+                                cx.stop_propagation();
+                                ws.toggle_element_visibility(&id_vis);
+                                cx.notify();
+                            }),
                         )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("layer-dn-{}", el.id)))
-                                .w(px(20.0))
-                                .h(px(22.0))
-                                .rounded(px(4.0))
-                                .when(can_down, |d| d.hover(|s| s.bg(Palette::accent_hover())).cursor_pointer())
-                                .when(!can_down, |d| d.opacity(0.3))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .text_color(Palette::muted_foreground())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |ws, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if can_down {
-                                            ws.reorder_element_by_id(&id_down, false);
-                                            cx.notify();
-                                        }
-                                    }),
-                                )
-                                .child("↓"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("layer-vis-{}", el.id)))
-                                .w(px(22.0))
-                                .h(px(22.0))
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(Palette::accent_hover()))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |ws, _, _, cx| {
-                                        cx.stop_propagation();
-                                        ws.toggle_element_visibility(&id_vis);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(icon(
-                                    if visible { Icon::Eye } else { Icon::EyeOff },
-                                    13.0,
-                                    Palette::muted_foreground(),
-                                )),
-                        ),
+                        .child(icon(
+                            if visible { Icon::Eye } else { Icon::EyeOff },
+                            14.0,
+                            Palette::muted_foreground(),
+                        )),
                 )
                 .into_any_element(),
         );
