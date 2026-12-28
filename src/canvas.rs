@@ -56,7 +56,7 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
             .top(px(0.0))
             .w(px(1.0))
             .h(px(stage_h))
-            .bg(Palette::selection_orange())
+            .bg(Palette::canvas_outline())
     });
 
     let snap_y_line = ws.snap_y.map(|sy| {
@@ -66,7 +66,7 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
             .top(px(sy * scale))
             .w(px(stage_w))
             .h(px(1.0))
-            .bg(Palette::selection_orange())
+            .bg(Palette::canvas_outline())
     });
 
     div()
@@ -597,7 +597,7 @@ fn render_element(
     let id_for_drop_in = id_str.clone();
     let id_for_drop_ext = id_str.clone();
 
-    let accent = Palette::selection_orange();
+    let accent = Palette::canvas_outline();
     let outline_color = if inline_editing {
         Palette::success()
     } else {
@@ -728,10 +728,10 @@ fn render_element(
         }))
         .when(is_image_frame, |d| {
             d.drag_over::<DraggedLocalImage>(|s, _, _, _| {
-                s.border_2().border_color(Palette::selection_orange())
+                s.border_2().border_color(Palette::canvas_outline())
             })
             .drag_over::<ExternalPaths>(|s, _, _, _| {
-                s.border_2().border_color(Palette::selection_orange())
+                s.border_2().border_color(Palette::canvas_outline())
             })
             .on_drop(cx.listener(move |ws, dragged: &DraggedLocalImage, _, cx| {
                 cx.stop_propagation();
