@@ -11,7 +11,8 @@ if [ "$ARCH" = "aarch64" ]; then
 fi
 
 echo "Building designr v${VERSION} (${ARCH})..."
-cargo build --release --bin designr
+cargo build --release --bin designr -p deisgnr
+cargo build --release --bin designr-cli -p deisgnr_cli
 
 DIST_DIR="${ROOT_DIR}/dist"
 APP_DIR="${DIST_DIR}/designr.app"
@@ -19,7 +20,8 @@ rm -rf "$DIST_DIR"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "target/release/designr" "${APP_DIR}/Contents/MacOS/designr"
-chmod +x "${APP_DIR}/Contents/MacOS/designr"
+cp "target/release/designr-cli" "${APP_DIR}/Contents/MacOS/designr-cli"
+chmod +x "${APP_DIR}/Contents/MacOS/designr" "${APP_DIR}/Contents/MacOS/designr-cli"
 
 if [ -f "assets/AppIcon.icns" ]; then
   cp "assets/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"

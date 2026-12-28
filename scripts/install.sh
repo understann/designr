@@ -51,6 +51,18 @@ fi
 mv "${TMP_DIR}/out/designr.app" "$APP_DEST"
 xattr -cr "$APP_DEST" 2>/dev/null || true
 
+# Register designr:// URL scheme with macOS Launch Services
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DEST" 2>/dev/null || true
+
+# Symlink bundled designr-cli (MCP server & CLI) into ~/.local/bin
+if [ -x "${APP_DEST}/Contents/MacOS/designr-cli" ]; then
+  mkdir -p "${HOME}/.local/bin"
+  ln -sf "${APP_DEST}/Contents/MacOS/designr-cli" "${HOME}/.local/bin/designr-cli"
+fi
+
 echo ""
 echo "Installed designr ${TAG} to ${APP_DEST}"
+if [ -x "${APP_DEST}/Contents/MacOS/designr-cli" ]; then
+  echo "Linked designr-cli -> ${HOME}/.local/bin/designr-cli"
+fi
 echo "Launch with: open -a designr"
