@@ -1,11 +1,16 @@
 pub mod export;
+pub mod geometry;
 pub mod history;
 pub mod model;
 pub mod recents;
 pub mod storage;
 pub mod templates;
 
-pub use export::{export_deck_pdf, export_deck_pngs, export_slide_png, render_slide_svg};
+pub use export::{
+    ExportQuality, export_deck_pdf, export_deck_pdf_with_scale, export_deck_pngs, export_slide_png,
+    rasterize_svg_bgra, rasterize_svg_png, render_background_svg, render_single_element_svg,
+    render_slide_svg, warm_font_database,
+};
 pub use history::History;
 pub use model::*;
 pub use recents::{RecentEntry, RecentStore, create_new_project_dir};

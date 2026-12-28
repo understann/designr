@@ -1,3 +1,4 @@
+use crate::geometry;
 use crate::model::*;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -9,13 +10,75 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-fn font_database() -> &'static resvg::usvg::fontdb::Database {
-    static DB: OnceLock<resvg::usvg::fontdb::Database> = OnceLock::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportQuality {
+    /// Compact 720p export (longest edge 1280px; 1280×720 for 16:9).
+    Low,
+    /// Crisp Full HD 1080p export (longest edge 1920px; 1920×1080 for 16:9).
+    #[default]
+    High1080p,
+    /// Ultra-sharp 4K export (longest edge 3840px; 3840×2160 for 16:9).
+    High4K,
+}
+
+impl ExportQuality {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ExportQuality::Low => "Low (720p)",
+            ExportQuality::High1080p => "High (1080p)",
+            ExportQuality::High4K => "High (4K)",
+        }
+    }
+
+    pub const fn target_long_edge(self) -> f32 {
+        match self {
+            ExportQuality::Low => 1280.0,
+            ExportQuality::High1080p => 1920.0,
+            ExportQuality::High4K => 3840.0,
+        }
+    }
+
+    pub fn scale_for_deck(self, deck_w: f32, deck_h: f32) -> f32 {
+        let long_edge = deck_w.max(deck_h).max(1.0);
+        self.target_long_edge() / long_edge
+    }
+
+    pub fn pixel_dimensions(self, deck_w: f32, deck_h: f32) -> (u32, u32) {
+        let scale = self.scale_for_deck(deck_w, deck_h);
+        (
+            ((deck_w * scale).round() as u32).max(1),
+            ((deck_h * scale).round() as u32).max(1),
+        )
+    }
+}
+
+fn font_database() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = resvg::usvg::fontdb::Database::new();
         db.load_system_fonts();
-        db
+        std::sync::Arc::new(db)
     })
+}
+
+fn empty_font_database() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| std::sync::Arc::new(resvg::usvg::fontdb::Database::new()))
+}
+
+/// Pre-initialize the system font database (call once on a background thread at app startup).
+pub fn warm_font_database() {
+    let _ = font_database();
+}
+
+fn usvg_options_for_svg(svg: &str) -> resvg::usvg::Options<'static> {
+    let mut opt = resvg::usvg::Options::default();
+    if svg.contains("<text") {
+        opt.fontdb = std::sync::Arc::clone(font_database());
+    } else {
+        opt.fontdb = std::sync::Arc::clone(empty_font_database());
+    }
+    opt
 }
 
 /// Deterministic SVG rendering of a single slide (supports gradients, shapes, masked ImageFrames, badges, and text).
@@ -104,49 +167,17 @@ pub fn render_slide_svg(deck: &Deck, slide: &Slide, project_root: Option<&Path>)
                         format!("url(#{gid})")
                     }
                 };
-                let stroke_attr = stroke
-                    .as_ref()
-                    .map(|s| format!(r#" stroke="{}" stroke-width="{:.2}""#, s.color, s.width))
-                    .unwrap_or_default();
-
-                match shape {
-                    ShapeKind::Rect => {
-                        let _ = writeln!(
-                            body,
-                            r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.2}" fill="{fill_attr}"{stroke_attr} />"#,
-                            el.x, el.y, el.w, el.h, corner_radius
-                        );
-                    }
-                    ShapeKind::Pill => {
-                        let r = el.h.min(el.w) / 2.0;
-                        let _ = writeln!(
-                            body,
-                            r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{r:.2}" fill="{fill_attr}"{stroke_attr} />"#,
-                            el.x, el.y, el.w, el.h
-                        );
-                    }
-                    ShapeKind::Ellipse => {
-                        let _ = writeln!(
-                            body,
-                            r#"<ellipse cx="{cx:.2}" cy="{cy:.2}" rx="{:.2}" ry="{:.2}" fill="{fill_attr}"{stroke_attr} />"#,
-                            el.w / 2.0,
-                            el.h / 2.0
-                        );
-                    }
-                    ShapeKind::Line => {
-                        let stroke_color = stroke
-                            .as_ref()
-                            .map(|s| s.color.as_str())
-                            .unwrap_or("#171717");
-                        let sw = stroke.as_ref().map(|s| s.width).unwrap_or(2.0);
-                        let _ = writeln!(
-                            body,
-                            r#"<line x1="{:.2}" y1="{cy:.2}" x2="{:.2}" y2="{cy:.2}" stroke="{stroke_color}" stroke-width="{sw:.2}" stroke-linecap="round" />"#,
-                            el.x,
-                            el.x + el.w
-                        );
-                    }
-                }
+                let markup = geometry::shape_svg_markup(
+                    *shape,
+                    el.x,
+                    el.y,
+                    el.w,
+                    el.h,
+                    *corner_radius,
+                    &fill_attr,
+                    stroke.as_ref(),
+                );
+                let _ = writeln!(body, "{markup}");
             }
             ElementKind::Badge {
                 label,
@@ -202,17 +233,24 @@ pub fn render_slide_svg(deck: &Deck, slide: &Slide, project_root: Option<&Path>)
                 zoom,
                 corner_radius,
                 border,
-                placeholder_label,
+                placeholder_label: _,
             } => {
                 let clip_id = format!("clip_frame_{idx}");
-                let shape_svg = frame_mask_svg(*mask, el.x, el.y, el.w, el.h, *corner_radius);
+                let (ix, iy, iw, ih) = geometry::frame_photo_rect(*mask, el.x, el.y, el.w, el.h);
+                let shape_svg =
+                    geometry::frame_clip_svg(*mask, el.x, el.y, el.w, el.h, *corner_radius);
                 let _ = writeln!(defs, r#"<clipPath id="{clip_id}">{shape_svg}</clipPath>"#);
+
+                // Device / Polaroid / FilmStrip backdrop chrome behind photo
+                let backdrop = geometry::frame_backdrop_svg(*mask, el.x, el.y, el.w, el.h);
+                if !backdrop.is_empty() {
+                    let _ = writeln!(body, "{backdrop}");
+                }
 
                 // Soft surface fill inside frame
                 let _ = writeln!(
                     body,
-                    r##"<g clip-path="url(#{clip_id})"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="#F0F1F2" />"##,
-                    el.x, el.y, el.w, el.h
+                    r##"<g clip-path="url(#{clip_id})"><rect x="{ix:.2}" y="{iy:.2}" width="{iw:.2}" height="{ih:.2}" fill="#E6F2FF" />"##
                 );
 
                 let mut placed_image = false;
@@ -230,56 +268,87 @@ pub fn render_slide_svg(deck: &Deck, slide: &Slide, project_root: Option<&Path>)
                             ImageFit::Contain => "xMidYMid meet",
                         };
                         let z = zoom.clamp(0.5, 4.0);
-                        let iw = el.w * z;
-                        let ih = el.h * z;
-                        let ix = el.x - (iw - el.w) * focal_x.clamp(0.0, 1.0);
-                        let iy = el.y - (ih - el.h) * focal_y.clamp(0.0, 1.0);
+                        let img_w = iw * z;
+                        let img_h = ih * z;
+                        let img_x = ix - (img_w - iw) * focal_x.clamp(0.0, 1.0);
+                        let img_y = iy - (img_h - ih) * focal_y.clamp(0.0, 1.0);
                         let _ = writeln!(
                             body,
-                            r#"<image x="{ix:.2}" y="{iy:.2}" width="{iw:.2}" height="{ih:.2}" preserveAspectRatio="{par}" href="{data_uri}" />"#
+                            r#"<image x="{img_x:.2}" y="{img_y:.2}" width="{img_w:.2}" height="{img_h:.2}" preserveAspectRatio="{par}" href="{data_uri}" />"#
                         );
                         placed_image = true;
                     }
                 }
 
                 if !placed_image {
-                    // Subtle minimal placeholder pattern
+                    // Canva-style sky + cloud + green hills placeholder inside clip
+                    let cloud_cx = ix + iw * 0.50;
+                    let cloud_cy = iy + ih * 0.30;
+                    let cloud_r = iw.min(ih) * 0.13;
+                    let hill1_y = iy + ih * 0.66;
+                    let hill2_y = iy + ih * 0.72;
+                    let bottom = iy + ih + 2.0;
                     let _ = writeln!(
                         body,
-                        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="#E5E5E5" stroke-width="1.5" />"##,
-                        el.x,
-                        el.y,
-                        el.x + el.w,
-                        el.y + el.h
+                        r##"<g fill="#FFFFFF" opacity="0.95"><circle cx="{cloud_cx:.2}" cy="{:.2}" r="{:.2}" /><circle cx="{:.2}" cy="{:.2}" r="{:.2}" /><circle cx="{:.2}" cy="{:.2}" r="{:.2}" /><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.2}" /></g>"##,
+                        cloud_cy - cloud_r * 0.15,
+                        cloud_r * 0.95,
+                        cloud_cx - cloud_r * 0.85,
+                        cloud_cy + cloud_r * 0.15,
+                        cloud_r * 0.72,
+                        cloud_cx + cloud_r * 0.85,
+                        cloud_cy + cloud_r * 0.15,
+                        cloud_r * 0.72,
+                        cloud_cx - cloud_r * 1.45,
+                        cloud_cy + cloud_r * 0.1,
+                        cloud_r * 2.9,
+                        cloud_r * 0.78,
+                        cloud_r * 0.39,
                     );
                     let _ = writeln!(
                         body,
-                        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="#E5E5E5" stroke-width="1.5" />"##,
-                        el.x + el.w,
-                        el.y,
-                        el.x,
-                        el.y + el.h
+                        r##"<path d="M {:.2} {bottom:.2} L {:.2} {hill1_y:.2} Q {:.2} {:.2} {:.2} {:.2} Q {:.2} {:.2} {:.2} {hill2_y:.2} L {:.2} {bottom:.2} Z" fill="#A3C653" />"##,
+                        ix - 2.0,
+                        ix - 2.0,
+                        ix + iw * 0.28,
+                        iy + ih * 0.52,
+                        ix + iw * 0.56,
+                        iy + ih * 0.68,
+                        ix + iw * 0.82,
+                        iy + ih * 0.80,
+                        ix + iw + 2.0,
+                        ix + iw + 2.0,
                     );
-                    let escaped = escape_xml(placeholder_label);
                     let _ = writeln!(
                         body,
-                        r##"<text x="{cx:.2}" y="{cy:.2}" fill="#737373" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="500" text-anchor="middle">{escaped}</text>"##
+                        r##"<path d="M {:.2} {bottom:.2} L {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2} L {:.2} {bottom:.2} Z" fill="#7FA638" />"##,
+                        ix - 2.0,
+                        ix - 2.0,
+                        iy + ih * 0.80,
+                        ix + iw * 0.34,
+                        iy + ih * 0.68,
+                        ix + iw * 0.64,
+                        iy + ih * 0.78,
+                        ix + iw * 0.86,
+                        iy + ih * 0.66,
+                        ix + iw + 2.0,
+                        iy + ih * 0.76,
+                        ix + iw + 2.0,
                     );
                 }
                 body.push_str("</g>\n");
 
-                if let Some(stroke) = border {
-                    let outline = frame_mask_outline_svg(
-                        *mask,
-                        el.x,
-                        el.y,
-                        el.w,
-                        el.h,
-                        *corner_radius,
-                        &stroke.color,
-                        stroke.width,
-                    );
-                    body.push_str(&outline);
+                let overlay = geometry::frame_overlay_svg(
+                    *mask,
+                    el.x,
+                    el.y,
+                    el.w,
+                    el.h,
+                    *corner_radius,
+                    border.as_ref(),
+                );
+                if !overlay.is_empty() {
+                    body.push_str(&overlay);
                     body.push('\n');
                 }
             }
@@ -296,56 +365,224 @@ pub fn render_slide_svg(deck: &Deck, slide: &Slide, project_root: Option<&Path>)
     )
 }
 
-fn frame_mask_svg(mask: FrameMask, x: f32, y: f32, w: f32, h: f32, radius: f32) -> String {
-    match mask {
-        FrameMask::Rect => format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" />"#),
-        FrameMask::RoundedRect => format!(
-            r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="{radius:.2}" />"#
+/// Render a slide background `Fill` (solid or linear gradient) as a standalone SVG.
+pub fn render_background_svg(bg: &Fill, w: f32, h: f32) -> String {
+    let w = w.max(1.0);
+    let h = h.max(1.0);
+    match bg {
+        Fill::Solid { color } => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}"><rect x="0" y="0" width="{w}" height="{h}" fill="{color}" /></svg>"#
         ),
-        FrameMask::Circle => {
-            let r = w.min(h) / 2.0;
+        Fill::LinearGradient {
+            from,
+            to,
+            angle_deg,
+        } => {
+            let rad = angle_deg.to_radians();
+            let x2 = 50.0 + 50.0 * rad.cos();
+            let y2 = 50.0 + 50.0 * rad.sin();
+            let x1 = 100.0 - x2;
+            let y1 = 100.0 - y2;
             format!(
-                r#"<circle cx="{:.2}" cy="{:.2}" r="{r:.2}" />"#,
-                x + w / 2.0,
-                y + h / 2.0
-            )
-        }
-        FrameMask::Pill => {
-            let r = w.min(h) / 2.0;
-            format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="{r:.2}" />"#)
-        }
-        FrameMask::Squircle => {
-            let r = (w.min(h) * 0.28).max(radius);
-            format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="{r:.2}" />"#)
-        }
-        FrameMask::Arch => {
-            let r = (w / 2.0).min(h);
-            let bottom = y + h;
-            let right = x + w;
-            let arch_y = y + r;
-            format!(
-                r#"<path d="M {x:.2} {bottom:.2} L {x:.2} {arch_y:.2} A {r:.2} {r:.2} 0 0 1 {right:.2} {arch_y:.2} L {right:.2} {bottom:.2} Z" />"#
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}">
+<defs>
+  <linearGradient id="bg_g" x1="{x1:.1}%" y1="{y1:.1}%" x2="{x2:.1}%" y2="{y2:.1}%">
+    <stop offset="0%" stop-color="{from}" />
+    <stop offset="100%" stop-color="{to}" />
+  </linearGradient>
+</defs>
+<rect x="0" y="0" width="{w}" height="{h}" fill="url(#bg_g)" />
+</svg>"#
             )
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn frame_mask_outline_svg(
-    mask: FrameMask,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    color: &str,
-    stroke_width: f32,
-) -> String {
-    let base = frame_mask_svg(mask, x, y, w, h, radius);
-    base.replace(
-        " />",
-        &format!(r#" fill="none" stroke="{color}" stroke-width="{stroke_width:.2}" />"#),
+/// Render a single `Element` (Shape or ImageFrame) into a standalone transparent SVG
+/// sized to `(el.w, el.h)` for crisp live-canvas rasterization.
+pub fn render_single_element_svg(el: &Element, project_root: Option<&Path>) -> String {
+    let mut local_el = el.clone();
+    let rot = local_el.rotation;
+    local_el.x = 0.0;
+    local_el.y = 0.0;
+    local_el.rotation = 0.0;
+    local_el.opacity = 1.0;
+
+    let mut defs = String::new();
+    let mut body = String::new();
+
+    match &local_el.kind {
+        ElementKind::Shape {
+            shape,
+            fill,
+            stroke,
+            corner_radius,
+        } => {
+            let fill_attr = match fill {
+                Fill::Solid { color } => color.clone(),
+                Fill::LinearGradient {
+                    from,
+                    to,
+                    angle_deg,
+                } => {
+                    let rad = angle_deg.to_radians();
+                    let x2 = 50.0 + 50.0 * rad.cos();
+                    let y2 = 50.0 + 50.0 * rad.sin();
+                    let _ = writeln!(
+                        defs,
+                        r#"<linearGradient id="el_grad" x1="{:.1}%" y1="{:.1}%" x2="{x2:.1}%" y2="{y2:.1}%">
+  <stop offset="0%" stop-color="{from}" />
+  <stop offset="100%" stop-color="{to}" />
+</linearGradient>"#,
+                        100.0 - x2,
+                        100.0 - y2
+                    );
+                    "url(#el_grad)".to_string()
+                }
+            };
+            let pad = stroke.as_ref().map(|s| s.width).unwrap_or(0.0).max(2.0);
+            let iw = (local_el.w - pad * 2.0).max(2.0);
+            let ih = (local_el.h - pad * 2.0).max(2.0);
+            let markup = geometry::shape_svg_markup(
+                *shape,
+                pad,
+                pad,
+                iw,
+                ih,
+                *corner_radius,
+                &fill_attr,
+                stroke.as_ref(),
+            );
+            body.push_str(&markup);
+        }
+        ElementKind::ImageFrame {
+            mask,
+            src,
+            fit,
+            focal_x,
+            focal_y,
+            zoom,
+            corner_radius,
+            border,
+            ..
+        } => {
+            if src.is_none() {
+                return geometry::frame_placeholder_svg(*mask, local_el.w, local_el.h);
+            }
+            let (ix, iy, iw, ih) = geometry::frame_photo_rect(*mask, 0.0, 0.0, local_el.w, local_el.h);
+            let clip_svg = geometry::frame_clip_svg(*mask, 0.0, 0.0, local_el.w, local_el.h, *corner_radius);
+            let _ = writeln!(defs, r#"<clipPath id="single_clip">{clip_svg}</clipPath>"#);
+
+            let backdrop = geometry::frame_backdrop_svg(*mask, 0.0, 0.0, local_el.w, local_el.h);
+            if !backdrop.is_empty() {
+                body.push_str(&backdrop);
+            }
+
+            let mut placed = false;
+            if let Some(src_str) = src.as_deref() {
+                let img_path = if Path::new(src_str).is_absolute() {
+                    PathBuf::from(src_str)
+                } else if let Some(root) = project_root {
+                    root.join(src_str)
+                } else {
+                    PathBuf::from(src_str)
+                };
+                if let Ok(data_uri) = encode_image_data_uri(&img_path) {
+                    let par = match fit {
+                        ImageFit::Cover => "xMidYMid slice",
+                        ImageFit::Contain => "xMidYMid meet",
+                    };
+                    let z = zoom.clamp(0.5, 4.0);
+                    let img_w = iw * z;
+                    let img_h = ih * z;
+                    let img_x = ix - (img_w - iw) * focal_x.clamp(0.0, 1.0);
+                    let img_y = iy - (img_h - ih) * focal_y.clamp(0.0, 1.0);
+                    let _ = writeln!(
+                        body,
+                        r#"<g clip-path="url(#single_clip)"><image x="{img_x:.2}" y="{img_y:.2}" width="{img_w:.2}" height="{img_h:.2}" preserveAspectRatio="{par}" href="{data_uri}" /></g>"#
+                    );
+                    placed = true;
+                }
+            }
+            if !placed {
+                return geometry::frame_placeholder_svg(*mask, local_el.w, local_el.h);
+            }
+            let overlay = geometry::frame_overlay_svg(
+                *mask,
+                0.0,
+                0.0,
+                local_el.w,
+                local_el.h,
+                *corner_radius,
+                border.as_ref(),
+            );
+            body.push_str(&overlay);
+        }
+        _ => {}
+    }
+
+    let lw = local_el.w.max(1.0);
+    let lh = local_el.h.max(1.0);
+    let wrapped_body = if rot.abs() > 0.01 {
+        format!(
+            r#"<g transform="rotate({rot:.2} {:.2} {:.2})">{body}</g>"#,
+            lw / 2.0,
+            lh / 2.0
+        )
+    } else {
+        body
+    };
+
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{lw:.0}" height="{lh:.0}" viewBox="0 0 {lw:.0} {lh:.0}">
+<defs>{defs}</defs>
+{wrapped_body}
+</svg>"#
     )
+}
+
+/// Rasterize an arbitrary SVG string to PNG-encoded bytes at `(width, height)` pixels.
+pub fn rasterize_svg_png(svg: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+    let opt = usvg_options_for_svg(svg);
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).context("parse SVG for rasterization")?;
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).context("allocate pixmap")?;
+    let tree_size = tree.size();
+    let sx = w as f32 / tree_size.width().max(1.0);
+    let sy = h as f32 / tree_size.height().max(1.0);
+    let transform = tiny_skia::Transform::from_scale(sx, sy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    pixmap.encode_png().context("encode PNG")
+}
+
+/// Rasterize an arbitrary SVG string directly to straight BGRA bytes `(width, height, bgra)`
+/// suitable for synchronous `gpui::RenderImage` upload (zero PNG encode/decode overhead).
+pub fn rasterize_svg_bgra(svg: &str, width: u32, height: u32) -> Result<(u32, u32, Vec<u8>)> {
+    let opt = usvg_options_for_svg(svg);
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).context("parse SVG for BGRA rasterization")?;
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).context("allocate pixmap")?;
+    let tree_size = tree.size();
+    let sx = w as f32 / tree_size.width().max(1.0);
+    let sy = h as f32 / tree_size.height().max(1.0);
+    let transform = tiny_skia::Transform::from_scale(sx, sy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // tiny_skia outputs premultiplied RGBA; convert in-place to straight BGRA for GPUI RenderImage
+    let mut bytes = pixmap.take();
+    for px in bytes.chunks_exact_mut(4) {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            let af = a as f32 / 255.0;
+            px[0] = ((px[0] as f32 / af).round().min(255.0)) as u8;
+            px[1] = ((px[1] as f32 / af).round().min(255.0)) as u8;
+            px[2] = ((px[2] as f32 / af).round().min(255.0)) as u8;
+        }
+        px.swap(0, 2);
+    }
+    Ok((w, h, bytes))
 }
 
 fn encode_image_data_uri(path: &Path) -> Result<String> {
@@ -372,8 +609,7 @@ fn rasterize_slide(
     scale: f32,
 ) -> Result<tiny_skia::Pixmap> {
     let svg = render_slide_svg(deck, slide, project_root);
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb = std::sync::Arc::new(font_database().clone());
+    let opt = usvg_options_for_svg(&svg);
     let tree = resvg::usvg::Tree::from_str(&svg, &opt).context("parse generated slide SVG")?;
     let width = ((deck.width * scale).round() as u32).max(1);
     let height = ((deck.height * scale).round() as u32).max(1);
@@ -420,11 +656,22 @@ pub fn export_deck_pngs(
     Ok(outputs)
 }
 
-/// Export all slides in a deck into a multi-page 16:9 PDF document.
+/// Export all slides in a deck into a multi-page PDF document at standard 1.0x resolution.
 pub fn export_deck_pdf(
     deck: &Deck,
     project_root: Option<&Path>,
     out_path: &Path,
+) -> Result<()> {
+    export_deck_pdf_with_scale(deck, project_root, out_path, 1.0)
+}
+
+/// Export all slides in a deck into a multi-page PDF document with a custom rasterization `scale`
+/// (e.g., `ExportQuality::Low.scale_for_deck(...)` or `ExportQuality::High4K.scale_for_deck(...)`).
+pub fn export_deck_pdf_with_scale(
+    deck: &Deck,
+    project_root: Option<&Path>,
+    out_path: &Path,
+    scale: f32,
 ) -> Result<()> {
     let mut pdf = Pdf::new();
     let catalog_id = Ref::new(1);
@@ -433,12 +680,12 @@ pub fn export_deck_pdf(
 
     let mut page_ids = Vec::with_capacity(deck.slides.len());
 
-    // PDF page dimensions in points (72pt = 1in -> 960×540pt preserves exact 16:9)
+    // PDF page dimensions in points (72pt = 1in -> 960×540pt preserves exact aspect ratio)
     let page_w = deck.width * 0.5;
     let page_h = deck.height * 0.5;
 
     for slide in &deck.slides {
-        let pixmap = rasterize_slide(deck, slide, project_root, 1.0)?;
+        let pixmap = rasterize_slide(deck, slide, project_root, scale.max(0.25))?;
         let pw = pixmap.width();
         let ph = pixmap.height();
 
@@ -590,5 +837,80 @@ mod tests {
         let pdf_bytes = fs::read(&pdf_path).unwrap();
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         assert!(pdf_bytes.len() > 2000);
+    }
+
+    #[test]
+    fn export_quality_low_and_4k_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let deck = Deck::new("Quality Test"); // 1920x1080
+
+        assert_eq!(ExportQuality::Low.pixel_dimensions(deck.width, deck.height), (1280, 720));
+        assert_eq!(ExportQuality::High1080p.pixel_dimensions(deck.width, deck.height), (1920, 1080));
+        assert_eq!(ExportQuality::High4K.pixel_dimensions(deck.width, deck.height), (3840, 2160));
+
+        let low_path = dir.path().join("low.png");
+        let low_scale = ExportQuality::Low.scale_for_deck(deck.width, deck.height);
+        export_slide_png(&deck, 0, None, &low_path, low_scale).unwrap();
+        let (lw, lh) = image::image_dimensions(&low_path).unwrap();
+        assert_eq!((lw, lh), (1280, 720));
+
+        let uhd_path = dir.path().join("4k.png");
+        let uhd_scale = ExportQuality::High4K.scale_for_deck(deck.width, deck.height);
+        export_slide_png(&deck, 0, None, &uhd_path, uhd_scale).unwrap();
+        let (uw, uh) = image::image_dimensions(&uhd_path).unwrap();
+        assert_eq!((uw, uh), (3840, 2160));
+    }
+
+    #[test]
+    fn all_shapes_and_frames_render_and_search() {
+        let mut deck = Deck::new("Catalog");
+        let slide = &mut deck.slides[0];
+        for (i, &shape) in ShapeKind::all().iter().enumerate() {
+            let (w, h) = shape.default_size();
+            slide.elements.push(Element::new_shape(
+                shape.label(),
+                shape,
+                (i % 6) as f32 * 240.0,
+                (i / 6) as f32 * 160.0,
+                w * 0.5,
+                h * 0.5,
+            ));
+            let icon_svg = geometry::shape_icon_svg(shape);
+            assert!(icon_svg.starts_with("<svg"));
+        }
+        for (i, &mask) in FrameMask::all().iter().enumerate() {
+            let (w, h) = mask.default_size();
+            slide.elements.push(Element::new_image_frame(
+                mask.label(),
+                mask,
+                (i % 5) as f32 * 300.0,
+                500.0,
+                w * 0.4,
+                h * 0.4,
+            ));
+            let ph_svg = geometry::frame_placeholder_svg(mask, 96.0, 96.0);
+            let png = rasterize_svg_png(&ph_svg, 64, 64).unwrap();
+            assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        }
+        let svg = render_slide_svg(&deck, &deck.slides[0], None);
+        assert!(svg.contains("<svg"));
+        let png = rasterize_svg_png(&svg, 640, 360).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+
+        // Search smoke tests
+        assert!(ShapeKind::Star5.matches_query("star"));
+        assert!(ShapeKind::ArrowRight.matches_query("arrow"));
+        assert!(FrameMask::Phone.matches_query("iphone"));
+        assert!(FrameMask::Polaroid.matches_query("photo"));
+    }
+
+    #[test]
+    fn rasterize_svg_bgra_outputs_straight_bgra() {
+        let red_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8"><rect x="0" y="0" width="8" height="8" fill="#FF0000" /></svg>"##;
+        let (w, h, bgra) = rasterize_svg_bgra(red_svg, 8, 8).unwrap();
+        assert_eq!((w, h), (8, 8));
+        assert_eq!(bgra.len(), 8 * 8 * 4);
+        // Pure red (#FF0000) in BGRA is [0, 0, 255, 255]
+        assert_eq!(&bgra[0..4], &[0, 0, 255, 255]);
     }
 }

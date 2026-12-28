@@ -111,6 +111,11 @@ impl Palette {
     pub fn selection_fill() -> Hsla {
         alpha(hex(0x3a85f7), 0.14)
     }
+    /// Subtle, balanced mid-slate accent for canvas hover/selection outlines, handles & snap guides
+    /// (readable on both light and dark slides without distracting from the design).
+    pub fn canvas_outline() -> Hsla {
+        hex(0x7c8594)
+    }
     pub fn destructive() -> Hsla {
         pick(0xe7000b, 0xff6467)
     }

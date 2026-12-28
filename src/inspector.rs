@@ -100,23 +100,7 @@ pub fn render_top_contextual_bar(
                     // Element-specific compact controls
                     .child(render_kind_controls(ws, el, id.clone(), &current_color, cx))
                     .child(div().w(px(1.0)).h(px(18.0)).bg(Palette::border()))
-                    // Layer + Duplicate + Delete
-                    .child(
-                        components::ghost_button("insp-back", "↓", false).on_click(cx.listener(
-                            |ws, _, _, cx| {
-                                ws.reorder_selected(false);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        components::ghost_button("insp-fwd", "↑", false).on_click(cx.listener(
-                            |ws, _, _, cx| {
-                                ws.reorder_selected(true);
-                                cx.notify();
-                            },
-                        )),
-                    )
+                    // Duplicate + Delete (layer reordering lives in the Layers panel)
                     .child(
                         components::ghost_button("insp-dup", "Dup", false).on_click(cx.listener(
                             |ws, _, _, cx| {
@@ -193,18 +177,8 @@ fn render_kind_controls(
             let id_dec = id.clone();
             let id_inc = id.clone();
             let id_wt = id.clone();
-            let id_al = id.clone();
             let next_wt = if *font_weight >= 700 { 400 } else { 700 };
-            let next_align = match align {
-                TextAlign::Left => TextAlign::Center,
-                TextAlign::Center => TextAlign::Right,
-                TextAlign::Right => TextAlign::Left,
-            };
-            let align_label = match align {
-                TextAlign::Left => "Left",
-                TextAlign::Center => "Center",
-                TextAlign::Right => "Right",
-            };
+            let cur_align = *align;
             let size_focused = ws.input_focus == InputFocus::FontSize;
             let size_display = if size_focused {
                 format!("{}|", ws.font_size_draft)
@@ -342,19 +316,73 @@ fn render_kind_controls(
                             cx.notify();
                         })),
                 )
+                // Segmented icon alignment control (Left / Center / Right)
                 .child(
-                    components::ghost_button("txt-align", align_label, false).on_click(
-                        cx.listener(move |ws, _, _, cx| {
-                            ws.mutate_deck(|ws| {
-                                if let Some(el) = ws.active_slide_mut().element_by_id_mut(&id_al) {
-                                    if let ElementKind::Text { align, .. } = &mut el.kind {
-                                        *align = next_align;
-                                    }
-                                }
-                            });
-                            cx.notify();
-                        }),
-                    ),
+                    div()
+                        .h(px(30.0))
+                        .p(px(2.0))
+                        .rounded(geo::radius_row())
+                        .bg(Palette::secondary())
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .children(
+                            [
+                                (TextAlign::Left, Icon::AlignLeft, "txt-al-left"),
+                                (TextAlign::Center, Icon::AlignCenter, "txt-al-center"),
+                                (TextAlign::Right, Icon::AlignRight, "txt-al-right"),
+                            ]
+                            .into_iter()
+                            .map(|(target_align, ic, btn_id)| {
+                                let active = cur_align == target_align;
+                                let id_c = id.clone();
+                                div()
+                                    .id(btn_id)
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(if active {
+                                        Palette::popover()
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(active, |d| d.shadow(shadow::xs()))
+                                    .hover(|s| {
+                                        s.bg(if active {
+                                            Palette::popover()
+                                        } else {
+                                            Palette::accent_hover()
+                                        })
+                                    })
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        ws.mutate_deck(|ws| {
+                                            if let Some(el) =
+                                                ws.active_slide_mut().element_by_id_mut(&id_c)
+                                            {
+                                                if let ElementKind::Text { align, .. } =
+                                                    &mut el.kind
+                                                {
+                                                    *align = target_align;
+                                                }
+                                            }
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        ic,
+                                        14.0,
+                                        if active {
+                                            Palette::selection_blue()
+                                        } else {
+                                            Palette::foreground()
+                                        },
+                                    ))
+                            }),
+                        ),
                 )
                 .child(
                     components::ghost_button("txt-edit", "Edit", false).on_click(cx.listener(
@@ -599,13 +627,16 @@ fn render_active_dropdown(
                 _ => None,
             };
             menu = menu
-                .w(px(164.0))
+                .w(px(180.0))
+                .max_h(px(300.0))
+                .overflow_y_scroll()
                 .children(FrameMask::all().iter().copied().map(|m| {
                     let active = current == Some(m);
                     let id_c = id.clone();
                     div()
                         .id(SharedString::from(format!("dd-mask-{}", m.label())))
                         .h(px(30.0))
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .rounded(geo::radius_row())
                         .bg(if active {

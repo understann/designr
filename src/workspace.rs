@@ -16,9 +16,10 @@ use deisgnr_agent::{
     build_chat_prompt, detect_providers, discover_skills, fetch_all_cli_usage,
 };
 use deisgnr_core::{
-    Deck, DeckTemplate, DesignFormat, Element, ElementKind, Fill, FrameMask, History,
-    ProjectHandle, RecentEntry, RecentStore, Slide, build_sized_deck, create_new_project_dir,
-    export_deck_pdf, export_deck_pngs, list_local_images,
+    Deck, DeckTemplate, DesignFormat, Element, ElementKind, ExportQuality, Fill, FrameCategory,
+    FrameMask, History, ProjectHandle, RecentEntry, RecentStore, ShapeCategory, ShapeKind, Slide,
+    Stroke, build_sized_deck, create_new_project_dir, export_deck_pdf_with_scale, export_deck_pngs,
+    list_local_images,
 };
 use gpui::{
     ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -87,10 +88,65 @@ pub enum ToolTab {
     Element,
     Text,
     Image,
-    /// Opened transiently from the top contextual bar's current-color circle (hidden from the 3-tab rail).
+    Layers,
+    /// Opened transiently from the top contextual bar's current-color circle (hidden from the rail).
     ColorPicker,
     /// Bottom pinned Settings icon on the left rail.
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PositionTab {
+    Arrange,
+    Layers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayersFilter {
+    All,
+    Overlapping,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageAlign {
+    Top,
+    Middle,
+    Bottom,
+    Left,
+    Center,
+    Right,
+    CenterBoth,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayerField {
+    Width,
+    Height,
+    X,
+    Y,
+    Rotate,
+}
+
+#[derive(Clone, Debug)]
+pub struct DraggedLayer(pub String);
+
+pub struct DragLayerPreview(pub String);
+
+impl Render for DragLayerPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(Palette::popover())
+            .border_2()
+            .border_color(Palette::selection_blue())
+            .shadow(shadow::popover())
+            .text_size(px(12.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(Palette::foreground())
+            .child(self.0.clone())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -145,8 +201,43 @@ pub enum AiMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ElementsView {
+    Home,
+    Shapes,
+    Frames,
+    ShapeCategory(ShapeCategory),
+    FrameCategory(FrameCategory),
+    RecentAll,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecentElement {
+    Shape(ShapeKind),
+    Frame(FrameMask),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportFormat {
+    Png,
+    Pdf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportQualityTier {
+    Low,
+    High,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HighResolution {
+    Hd1080p,
+    Ultra4K,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InputFocus {
     Canvas,
+    SlideStrip,
     Prompt,
     Terminal,
     InlineText,
@@ -154,9 +245,21 @@ pub enum InputFocus {
     HexColor,
     DeckName,
     HomeSearch,
+    ElementSearch,
+    LayerField(LayerField),
     CreateTitle,
     CreateWidth,
     CreateHeight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResizeHandle {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Debug)]
@@ -166,10 +269,14 @@ pub enum DragMode {
         start_mouse: Point<Pixels>,
         orig_x: f32,
         orig_y: f32,
+        moved: bool,
     },
     Resize {
         element_id: String,
+        handle: ResizeHandle,
         start_mouse: Point<Pixels>,
+        orig_x: f32,
+        orig_y: f32,
         orig_w: f32,
         orig_h: f32,
     },
@@ -209,9 +316,11 @@ pub struct DeisgnrWorkspace {
 
     pub handle: ProjectHandle,
     pub deck: Deck,
+    pub slide_revs: std::collections::HashMap<String, u64>,
     pub history: History,
     pub active_slide: usize,
     pub selected_id: Option<String>,
+    pub hovered_id: Option<String>,
     pub presenting: bool,
     pub zoom: f32,
     pub stage_scale: f32,
@@ -219,8 +328,22 @@ pub struct DeisgnrWorkspace {
     // Left rail + tool drawer
     pub tool_tab: ToolTab,
     pub left_slide: SidebarSlide,
+    pub elements_view: ElementsView,
+    pub elements_search: String,
+    pub recent_elements: Vec<RecentElement>,
+    pub position_tab: PositionTab,
+    pub layers_filter: LayersFilter,
+    pub lock_aspect_ratio: bool,
+    pub layer_field_draft: String,
     pub assets_folder: PathBuf,
     pub local_images: Vec<PathBuf>,
+
+    // Export options & folder state
+    pub export_format: ExportFormat,
+    pub export_quality_tier: ExportQualityTier,
+    pub export_high_res: HighResolution,
+    pub last_export_dir: Option<PathBuf>,
+    pub export_in_progress: bool,
 
     // Canvas interaction
     pub drag: Option<DragMode>,
@@ -328,16 +451,30 @@ impl DeisgnrWorkspace {
             text_all_selected: false,
             handle,
             deck,
+            slide_revs: std::collections::HashMap::new(),
             history: History::new(),
             active_slide: 0,
             selected_id: None,
+            hovered_id: None,
             presenting: false,
             zoom: 1.0,
             stage_scale: 0.44,
             tool_tab: ToolTab::Element,
             left_slide: SidebarSlide::settled(true),
+            elements_view: ElementsView::Home,
+            elements_search: String::new(),
+            recent_elements: Vec::new(),
+            position_tab: PositionTab::Layers,
+            layers_filter: LayersFilter::All,
+            lock_aspect_ratio: false,
+            layer_field_draft: String::new(),
             assets_folder,
             local_images,
+            export_format: ExportFormat::Png,
+            export_quality_tier: ExportQualityTier::High,
+            export_high_res: HighResolution::Ultra4K,
+            last_export_dir: None,
+            export_in_progress: false,
             drag: None,
             snap_x: None,
             snap_y: None,
@@ -384,6 +521,12 @@ impl DeisgnrWorkspace {
         };
 
         ws.start_background_ticker(cx);
+        cx.background_executor()
+            .spawn(async move {
+                deisgnr_core::warm_font_database();
+            })
+            .detach();
+        ws.prewarm_adjacent_slides(cx);
         if ws.auto_check_updates {
             ws.check_for_updates(cx);
         }
@@ -436,6 +579,7 @@ impl DeisgnrWorkspace {
                                     ws.reload_retry_until = None;
                                     ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
                                     ws.deck = reloaded;
+                                    ws.bump_all_slide_revs();
                                     if ws.active_slide >= ws.deck.slides.len() {
                                         ws.active_slide = ws.deck.slides.len().saturating_sub(1);
                                     }
@@ -694,7 +838,60 @@ impl DeisgnrWorkspace {
         }
     }
 
+    pub fn slide_rev(&self, slide_id: &str) -> u64 {
+        self.slide_revs.get(slide_id).copied().unwrap_or(0)
+    }
+
+    pub fn bump_active_slide_rev(&mut self) {
+        if let Some(slide) = self.deck.slides.get(self.active_slide) {
+            let entry = self.slide_revs.entry(slide.id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+
+    pub fn bump_all_slide_revs(&mut self) {
+        for slide in &self.deck.slides {
+            let entry = self.slide_revs.entry(slide.id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_slide_thumb_render(
+        &self,
+        key: u64,
+        slide: Slide,
+        deck_w: f32,
+        deck_h: f32,
+        pw: u32,
+        ph: u32,
+        project_root: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::element_cache::render_slide_thumbnail_bg(
+                        key,
+                        slide,
+                        deck_w,
+                        deck_h,
+                        pw,
+                        ph,
+                        project_root,
+                    )
+                })
+                .await;
+            if updated {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
     pub fn record_and_save(&mut self) {
+        self.bump_active_slide_rev();
         let _ = self.handle.save(&self.deck);
         self.last_disk_fingerprint = self.handle.disk_fingerprint();
     }
@@ -733,6 +930,7 @@ impl DeisgnrWorkspace {
             if self.active_slide >= self.deck.slides.len() {
                 self.active_slide = self.deck.slides.len().saturating_sub(1);
             }
+            self.bump_all_slide_revs();
             self.record_and_save();
             self.push_toast("Undo");
         }
@@ -741,6 +939,7 @@ impl DeisgnrWorkspace {
     pub fn redo(&mut self) {
         if let Some(next) = self.history.redo(self.deck.clone()) {
             self.deck = next;
+            self.bump_all_slide_revs();
             self.record_and_save();
             self.push_toast("Redo");
         }
@@ -815,6 +1014,50 @@ impl DeisgnrWorkspace {
         self.select_element(None);
     }
 
+    pub fn prewarm_adjacent_slides(&self, cx: &mut Context<Self>) {
+        let total = self.deck.slides.len();
+        if total == 0 {
+            return;
+        }
+        let mut indices = vec![self.active_slide];
+        if self.active_slide > 0 {
+            indices.push(self.active_slide - 1);
+        }
+        if self.active_slide + 1 < total {
+            indices.push(self.active_slide + 1);
+        }
+        let slides: Vec<Slide> = indices
+            .into_iter()
+            .filter_map(|i| self.deck.slides.get(i).cloned())
+            .collect();
+        let deck_w = self.deck.width;
+        let deck_h = self.deck.height;
+        let scale = self.stage_scale;
+        let root = self.handle.root.clone();
+
+        cx.background_executor()
+            .spawn(async move {
+                for slide in &slides {
+                    crate::element_cache::prewarm_slide(slide, deck_w, deck_h, scale, &root);
+                }
+            })
+            .detach();
+    }
+
+    pub fn go_prev_slide(&mut self) {
+        if self.active_slide > 0 {
+            self.active_slide -= 1;
+            self.select_element(None);
+        }
+    }
+
+    pub fn go_next_slide(&mut self) {
+        if self.active_slide + 1 < self.deck.slides.len() {
+            self.active_slide += 1;
+            self.select_element(None);
+        }
+    }
+
     pub fn reorder_selected(&mut self, forward: bool) {
         let Some(id) = self.selected_id.clone() else {
             return;
@@ -826,6 +1069,111 @@ impl DeisgnrWorkspace {
                     els.swap(pos, pos + 1);
                 } else if !forward && pos > 0 {
                     els.swap(pos, pos - 1);
+                }
+            }
+        });
+    }
+
+    pub fn reorder_element_by_id(&mut self, id: &str, forward: bool) {
+        let id = id.to_string();
+        self.mutate_deck(|ws| {
+            let els = &mut ws.active_slide_mut().elements;
+            if let Some(pos) = els.iter().position(|e| e.id == id) {
+                if forward && pos + 1 < els.len() {
+                    els.swap(pos, pos + 1);
+                } else if !forward && pos > 0 {
+                    els.swap(pos, pos - 1);
+                }
+            }
+        });
+    }
+
+    pub fn reorder_selected_extreme(&mut self, to_front: bool) {
+        let Some(id) = self.selected_id.clone() else {
+            return;
+        };
+        self.mutate_deck(|ws| {
+            let els = &mut ws.active_slide_mut().elements;
+            if let Some(pos) = els.iter().position(|e| e.id == id) {
+                let item = els.remove(pos);
+                if to_front {
+                    els.push(item);
+                } else {
+                    els.insert(0, item);
+                }
+            }
+        });
+    }
+
+    pub fn move_layer_to_target(&mut self, dragged_id: &str, target_id: &str) {
+        if dragged_id == target_id {
+            return;
+        }
+        let dragged = dragged_id.to_string();
+        let target = target_id.to_string();
+        self.mutate_deck(|ws| {
+            reorder_elements_vec(&mut ws.active_slide_mut().elements, &dragged, &target);
+        });
+    }
+
+    pub fn toggle_element_visibility(&mut self, id: &str) {
+        let id = id.to_string();
+        self.mutate_deck(|ws| {
+            if let Some(el) = ws.active_slide_mut().element_by_id_mut(&id) {
+                el.visible = !el.visible;
+            }
+        });
+    }
+
+    pub fn align_selected(&mut self, align: PageAlign) {
+        let Some(id) = self.selected_id.clone() else {
+            return;
+        };
+        let deck_w = self.deck.width;
+        let deck_h = self.deck.height;
+        self.mutate_deck(|ws| {
+            if let Some(el) = ws.active_slide_mut().element_by_id_mut(&id) {
+                apply_page_alignment(el, deck_w, deck_h, align);
+            }
+        });
+    }
+
+    pub fn commit_layer_field(&mut self, field: LayerField) {
+        let Some(id) = self.selected_id.clone() else {
+            return;
+        };
+        let Ok(val) = self.layer_field_draft.trim().parse::<f32>() else {
+            return;
+        };
+        let lock_ratio = self.lock_aspect_ratio;
+        self.mutate_deck(|ws| {
+            if let Some(el) = ws.active_slide_mut().element_by_id_mut(&id) {
+                match field {
+                    LayerField::Width => {
+                        let new_w = val.clamp(16.0, 8000.0).round();
+                        if lock_ratio && el.w > 1.0 {
+                            let ratio = el.h / el.w;
+                            el.h = (new_w * ratio).clamp(16.0, 8000.0).round();
+                        }
+                        el.w = new_w;
+                    }
+                    LayerField::Height => {
+                        let new_h = val.clamp(16.0, 8000.0).round();
+                        if lock_ratio && el.h > 1.0 {
+                            let ratio = el.w / el.h;
+                            el.w = (new_h * ratio).clamp(16.0, 8000.0).round();
+                        }
+                        el.h = new_h;
+                    }
+                    LayerField::X => {
+                        el.x = val.clamp(-4000.0, 8000.0).round();
+                    }
+                    LayerField::Y => {
+                        el.y = val.clamp(-4000.0, 8000.0).round();
+                    }
+                    LayerField::Rotate => {
+                        el.rotation = val.rem_euclid(360.0);
+                    }
                 }
             }
         });
@@ -953,8 +1301,9 @@ impl DeisgnrWorkspace {
             self._watcher = start_file_watcher(&self.handle.root, Arc::clone(&self.dirty_from_disk));
             self.recents.record_project(&self.handle.root, &self.deck);
             let _ = self.recents.save();
-            self.recent_cards = build_recent_cards(&self.recents);
+            self.bump_all_slide_revs();
             self.route = AppRoute::Editor;
+            self.prewarm_adjacent_slides(cx);
             if focus_ai {
                 self.ai_slide.set_open(true);
                 self.ai_mode = AiMode::Chat;
@@ -1184,6 +1533,7 @@ impl DeisgnrWorkspace {
                             ws.cancel_active_turn();
                             ws.handle = handle;
                             ws.deck = deck;
+                            ws.bump_all_slide_revs();
                             ws.active_slide = 0;
                             ws.selected_id = None;
                             ws.history = History::new();
@@ -1213,21 +1563,185 @@ impl DeisgnrWorkspace {
         .detach();
     }
 
-    pub fn export_pngs(&mut self) {
-        let out_dir = self.handle.root.join("exports").join("png");
-        match export_deck_pngs(&self.deck, Some(&self.handle.root), &out_dir, 1.0) {
-            Ok(files) => {
-                self.push_toast(format!("Exported {} PNG(s) → exports/png/", files.len()));
-            }
-            Err(e) => self.push_toast(format!("PNG export error: {e}")),
+    pub fn record_recent_element(&mut self, item: RecentElement) {
+        self.recent_elements.retain(|x| *x != item);
+        self.recent_elements.insert(0, item);
+        if self.recent_elements.len() > 16 {
+            self.recent_elements.truncate(16);
         }
     }
 
-    pub fn export_pdf(&mut self) {
-        let out = self.handle.root.join("exports").join("deck.pdf");
-        match export_deck_pdf(&self.deck, Some(&self.handle.root), &out) {
-            Ok(()) => self.push_toast("Exported PDF → exports/deck.pdf"),
-            Err(e) => self.push_toast(format!("PDF export error: {e}")),
+    pub fn insert_shape(&mut self, kind: ShapeKind) {
+        let (w, h) = kind.default_size();
+        let x = ((self.deck.width - w) * 0.5).max(40.0).round();
+        let y = ((self.deck.height - h) * 0.5).max(40.0).round();
+        let mut el = Element::new_shape(kind.label(), kind, x, y, w, h);
+        if let ElementKind::Shape {
+            fill,
+            stroke,
+            corner_radius,
+            ..
+        } = &mut el.kind
+        {
+            if kind.is_line_like() {
+                *stroke = Some(Stroke {
+                    color: "#171717".into(),
+                    width: 4.0,
+                });
+                *corner_radius = 0.0;
+            } else {
+                *fill = Fill::Solid {
+                    color: "#E5E7EB".into(),
+                };
+                *stroke = Some(Stroke {
+                    color: "#D1D5DB".into(),
+                    width: 1.5,
+                });
+                *corner_radius = match kind {
+                    ShapeKind::Rect => 0.0,
+                    ShapeKind::RoundedRect => 24.0,
+                    _ => 16.0,
+                };
+            }
+        }
+        self.record_recent_element(RecentElement::Shape(kind));
+        self.insert_element(el);
+    }
+
+    pub fn insert_frame(&mut self, mask: FrameMask) {
+        let (w, h) = mask.default_size();
+        let x = ((self.deck.width - w) * 0.5).max(40.0).round();
+        let y = ((self.deck.height - h) * 0.5).max(40.0).round();
+        self.record_recent_element(RecentElement::Frame(mask));
+        self.insert_element(Element::new_image_frame(
+            format!("{} Frame", mask.label()),
+            mask,
+            x,
+            y,
+            w,
+            h,
+        ));
+    }
+
+    pub fn active_export_quality(&self) -> ExportQuality {
+        match self.export_quality_tier {
+            ExportQualityTier::Low => ExportQuality::Low,
+            ExportQualityTier::High => match self.export_high_res {
+                HighResolution::Hd1080p => ExportQuality::High1080p,
+                HighResolution::Ultra4K => ExportQuality::High4K,
+            },
+        }
+    }
+
+    pub fn start_export_with_folder_picker(&mut self, cx: &mut Context<Self>) {
+        if self.export_in_progress {
+            return;
+        }
+        let format = self.export_format;
+        let quality = self.active_export_quality();
+        let prompt = match format {
+            ExportFormat::Png => format!("Choose folder to export {} PNG slides", quality.label()),
+            ExportFormat::Pdf => format!("Choose folder to export {} PDF deck", quality.label()),
+        };
+
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(chosen_dir) = paths.into_iter().next() else {
+                return;
+            };
+
+            let prep = this.update(cx, |ws, cx| {
+                ws.export_in_progress = true;
+                ws.last_export_dir = Some(chosen_dir.clone());
+                ws.share_menu_open = false;
+                let (pw, ph) = quality.pixel_dimensions(ws.deck.width, ws.deck.height);
+                ws.push_toast(format!("Exporting ({pw}×{ph})…"));
+                cx.notify();
+                (ws.deck.clone(), ws.handle.root.clone())
+            });
+            let Ok((deck, project_root)) = prep else {
+                return;
+            };
+
+            let scale = quality.scale_for_deck(deck.width, deck.height);
+            let (pw, ph) = quality.pixel_dimensions(deck.width, deck.height);
+            let dir_for_work = chosen_dir.clone();
+
+            let result: anyhow::Result<String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let folder_name = dir_for_work
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("folder")
+                        .to_string();
+                    match format {
+                        ExportFormat::Png => {
+                            let files = export_deck_pngs(
+                                &deck,
+                                Some(&project_root),
+                                &dir_for_work,
+                                scale,
+                            )?;
+                            Ok(format!(
+                                "Exported {} PNG(s) ({pw}×{ph}) → {folder_name}/",
+                                files.len()
+                            ))
+                        }
+                        ExportFormat::Pdf => {
+                            let slug: String = deck
+                                .title
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() {
+                                        c.to_ascii_lowercase()
+                                    } else {
+                                        '-'
+                                    }
+                                })
+                                .collect::<String>()
+                                .trim_matches('-')
+                                .to_string();
+                            let file_name = if slug.is_empty() {
+                                "deck.pdf".to_string()
+                            } else {
+                                format!("{slug}.pdf")
+                            };
+                            let out = dir_for_work.join(&file_name);
+                            export_deck_pdf_with_scale(&deck, Some(&project_root), &out, scale)?;
+                            Ok(format!(
+                                "Exported {file_name} ({pw}×{ph}) → {folder_name}/"
+                            ))
+                        }
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |ws, cx| {
+                ws.export_in_progress = false;
+                match result {
+                    Ok(msg) => ws.push_toast(msg),
+                    Err(e) => ws.push_toast(format!("Export error: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reveal_last_export_in_finder(&mut self) {
+        if let Some(dir) = &self.last_export_dir {
+            let _ = std::process::Command::new("open").arg(dir).spawn();
+            self.push_toast("Opened export folder in Finder");
         }
     }
 
@@ -1906,6 +2420,89 @@ impl DeisgnrWorkspace {
                 }
                 cx.notify();
             }
+            InputFocus::ElementSearch => {
+                match key {
+                    "escape" => {
+                        self.elements_search.clear();
+                        self.input_focus = InputFocus::Canvas;
+                        self.text_all_selected = false;
+                    }
+                    "backspace" => {
+                        if self.text_all_selected {
+                            self.elements_search.clear();
+                            self.text_all_selected = false;
+                        } else {
+                            self.elements_search.pop();
+                        }
+                    }
+                    _ => {
+                        if let Some(ch) = &ev.keystroke.key_char {
+                            if self.text_all_selected {
+                                self.elements_search.clear();
+                                self.text_all_selected = false;
+                            }
+                            if self.elements_search.len() < 48 {
+                                self.elements_search.push_str(ch);
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            InputFocus::LayerField(field) => {
+                match key {
+                    "enter" => {
+                        self.commit_layer_field(field);
+                        self.input_focus = InputFocus::Canvas;
+                        self.text_all_selected = false;
+                    }
+                    "escape" => {
+                        self.input_focus = InputFocus::Canvas;
+                        self.text_all_selected = false;
+                    }
+                    "backspace" => {
+                        if self.text_all_selected {
+                            self.layer_field_draft.clear();
+                            self.text_all_selected = false;
+                        } else {
+                            self.layer_field_draft.pop();
+                        }
+                    }
+                    _ => {
+                        if let Some(ch) = &ev.keystroke.key_char {
+                            if ch.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+                                if self.text_all_selected {
+                                    self.layer_field_draft.clear();
+                                    self.text_all_selected = false;
+                                }
+                                if self.layer_field_draft.len() < 8 {
+                                    self.layer_field_draft.push_str(ch);
+                                }
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            InputFocus::SlideStrip => {
+                match key {
+                    "left" | "up" => {
+                        self.go_prev_slide();
+                        self.prewarm_adjacent_slides(cx);
+                        cx.notify();
+                    }
+                    "right" | "down" => {
+                        self.go_next_slide();
+                        self.prewarm_adjacent_slides(cx);
+                        cx.notify();
+                    }
+                    "escape" => {
+                        self.input_focus = InputFocus::Canvas;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
             InputFocus::Canvas => {
                 let step = if shift { 40.0 } else { 10.0 };
                 match key {
@@ -1918,8 +2515,24 @@ impl DeisgnrWorkspace {
                         self.select_element(None);
                         cx.notify();
                     }
-                    "left" => self.nudge_selected(-step, 0.0, cx),
-                    "right" => self.nudge_selected(step, 0.0, cx),
+                    "left" => {
+                        if self.selected_id.is_some() {
+                            self.nudge_selected(-step, 0.0, cx);
+                        } else {
+                            self.go_prev_slide();
+                            self.prewarm_adjacent_slides(cx);
+                            cx.notify();
+                        }
+                    }
+                    "right" => {
+                        if self.selected_id.is_some() {
+                            self.nudge_selected(step, 0.0, cx);
+                        } else {
+                            self.go_next_slide();
+                            self.prewarm_adjacent_slides(cx);
+                            cx.notify();
+                        }
+                    }
                     "up" => self.nudge_selected(0.0, -step, cx),
                     "down" => self.nudge_selected(0.0, step, cx),
                     _ => {}
@@ -2280,15 +2893,35 @@ impl DeisgnrWorkspace {
     }
 
     fn render_share_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let quality = self.active_export_quality();
+        let (pw, ph) = quality.pixel_dimensions(self.deck.width, self.deck.height);
+        let quality_hint = match quality {
+            ExportQuality::Low => format!("{pw} × {ph} px · Compact file size"),
+            ExportQuality::High1080p => format!("{pw} × {ph} px · Crisp Full HD"),
+            ExportQuality::High4K => format!("{pw} × {ph} px · 4K Ultra HD"),
+        };
+        let is_png = self.export_format == ExportFormat::Png;
+        let is_low = self.export_quality_tier == ExportQualityTier::Low;
+        let is_4k = self.export_high_res == HighResolution::Ultra4K;
+        let export_label = if self.export_in_progress {
+            "Exporting…".to_string()
+        } else if is_png {
+            "Choose Folder & Export PNGs…".to_string()
+        } else {
+            "Choose Folder & Export PDF…".to_string()
+        };
+
         div()
             .id("share-popover")
             .absolute()
             .top(px(50.0))
             .right(px(14.0))
-            .w(px(236.0))
-            .p(px(6.0))
+            .w(px(284.0))
+            .p(px(12.0))
             .rounded(geo::radius_control())
             .bg(Palette::popover())
+            .border_1()
+            .border_color(Palette::border())
             .shadow(shadow::popover())
             .on_mouse_down(
                 MouseButton::Left,
@@ -2296,84 +2929,341 @@ impl DeisgnrWorkspace {
             )
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(10.0))
+            // Header
             .child(
                 div()
-                    .id("share-pdf")
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(geo::radius_row())
-                    .hover(|s| s.bg(Palette::accent_hover()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.share_menu_open = false;
-                        ws.export_pdf();
-                        cx.notify();
-                    }))
                     .flex()
-                    .flex_col()
-                    .gap(px(1.0))
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(Palette::foreground())
-                            .child("Export PDF"),
+                            .child("Export Deck"),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
                             .text_color(Palette::muted_foreground())
-                            .child("16:9 deck · exports/deck.pdf"),
+                            .child(format!("{} slide(s)", self.deck.slides.len())),
                     ),
             )
+            // Format segmented selector
             .child(
                 div()
-                    .id("share-png")
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(geo::radius_row())
-                    .hover(|s| s.bg(Palette::accent_hover()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.share_menu_open = false;
-                        ws.export_pngs();
-                        cx.notify();
-                    }))
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
+                    .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(Palette::foreground())
-                            .child("Export PNG Slides"),
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::muted_foreground())
+                            .child("FORMAT"),
                     )
+                    .child(
+                        div()
+                            .p(px(3.0))
+                            .rounded(geo::radius_row())
+                            .bg(Palette::secondary())
+                            .flex()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .id("exp-fmt-png")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_png {
+                                        Palette::popover()
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(is_png, |d| d.shadow(shadow::xs()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(if is_png {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(Palette::foreground())
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.export_format = ExportFormat::Png;
+                                        cx.notify();
+                                    }))
+                                    .child("PNG Slides"),
+                            )
+                            .child(
+                                div()
+                                    .id("exp-fmt-pdf")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .bg(if !is_png {
+                                        Palette::popover()
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(!is_png, |d| d.shadow(shadow::xs()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(if !is_png {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(Palette::foreground())
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.export_format = ExportFormat::Pdf;
+                                        cx.notify();
+                                    }))
+                                    .child("PDF Deck"),
+                            ),
+                    ),
+            )
+            // Quality selector (Low vs High up to 4K)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Palette::muted_foreground())
+                            .child("QUALITY"),
+                    )
+                    .child(
+                        div()
+                            .p(px(3.0))
+                            .rounded(geo::radius_row())
+                            .bg(Palette::secondary())
+                            .flex()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .id("exp-q-low")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_low {
+                                        Palette::popover()
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(is_low, |d| d.shadow(shadow::xs()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(if is_low {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(Palette::foreground())
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.export_quality_tier = ExportQualityTier::Low;
+                                        cx.notify();
+                                    }))
+                                    .child("Low"),
+                            )
+                            .child(
+                                div()
+                                    .id("exp-q-high")
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .bg(if !is_low {
+                                        Palette::popover()
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .when(!is_low, |d| d.shadow(shadow::xs()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(if !is_low {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(Palette::foreground())
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.export_quality_tier = ExportQualityTier::High;
+                                        cx.notify();
+                                    }))
+                                    .child("High (up to 4K)"),
+                            ),
+                    )
+                    // High-quality resolution sub-selector (1080p vs 4K)
+                    .when(!is_low, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("exp-res-1080")
+                                        .flex_1()
+                                        .h(px(26.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(if !is_4k {
+                                            Palette::selection_blue()
+                                        } else {
+                                            Palette::border()
+                                        })
+                                        .bg(if !is_4k {
+                                            Palette::selection_fill()
+                                        } else {
+                                            Palette::popover()
+                                        })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(if !is_4k {
+                                            Palette::selection_blue()
+                                        } else {
+                                            Palette::foreground()
+                                        })
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.export_high_res = HighResolution::Hd1080p;
+                                            cx.notify();
+                                        }))
+                                        .child("1080p HD"),
+                                )
+                                .child(
+                                    div()
+                                        .id("exp-res-4k")
+                                        .flex_1()
+                                        .h(px(26.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(if is_4k {
+                                            Palette::selection_blue()
+                                        } else {
+                                            Palette::border()
+                                        })
+                                        .bg(if is_4k {
+                                            Palette::selection_fill()
+                                        } else {
+                                            Palette::popover()
+                                        })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(if is_4k {
+                                            Palette::selection_blue()
+                                        } else {
+                                            Palette::foreground()
+                                        })
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.export_high_res = HighResolution::Ultra4K;
+                                            cx.notify();
+                                        }))
+                                        .child("4K Ultra HD"),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(10.5))
                             .text_color(Palette::muted_foreground())
-                            .child("1920 × 1080 · exports/png/"),
+                            .child(quality_hint),
                     ),
             )
-            .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(Palette::border()))
+            // Primary Export button (opens native macOS folder picker)
+            .child(
+                components::primary_button("share-export-run", export_label)
+                    .w_full()
+                    .h(px(34.0))
+                    .when(self.export_in_progress, |d| d.opacity(0.6))
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.start_export_with_folder_picker(cx);
+                    })),
+            )
+            .child(div().h(px(1.0)).w_full().bg(Palette::border()))
+            // Quick Finder links
             .child(
                 div()
-                    .id("share-finder")
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(geo::radius_row())
-                    .hover(|s| s.bg(Palette::accent_hover()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.share_menu_open = false;
-                        ws.reveal_project_in_finder();
-                        cx.notify();
-                    }))
-                    .text_size(px(12.0))
-                    .text_color(Palette::foreground())
-                    .child("Open Project Folder in Finder"),
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when_some(self.last_export_dir.clone(), |d, dir| {
+                        let name = dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Export Folder")
+                            .to_string();
+                        d.child(
+                            div()
+                                .id("share-last-export")
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(geo::radius_row())
+                                .hover(|s| s.bg(Palette::accent_hover()))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.share_menu_open = false;
+                                    ws.reveal_last_export_in_finder();
+                                    cx.notify();
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icon(Icon::Folder, 13.0, Palette::selection_blue()))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(Palette::foreground())
+                                        .child(format!("Open {name}/ in Finder")),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("share-finder")
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(geo::radius_row())
+                            .hover(|s| s.bg(Palette::accent_hover()))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.share_menu_open = false;
+                                ws.reveal_project_in_finder();
+                                cx.notify();
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon(Icon::Folder, 13.0, Palette::muted_foreground()))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Palette::muted_foreground())
+                                    .child("Open Project Folder in Finder"),
+                            ),
+                    ),
             )
     }
 }
@@ -2498,7 +3388,11 @@ impl Render for DeisgnrWorkspace {
         }
 
         let now = Instant::now();
-        let drawer_w = (232.0 * self.left_slide.progress(now)).round();
+        let target_drawer_w = match self.tool_tab {
+            ToolTab::Element | ToolTab::Layers => 280.0,
+            _ => 232.0,
+        };
+        let drawer_w = (target_drawer_w * self.left_slide.progress(now)).round();
         let left_total_w = 64.0 + drawer_w;
         let right_w = (geo::ai_panel_w() * self.ai_slide.progress(now)).round();
 
@@ -2646,4 +3540,81 @@ fn start_file_watcher(
     .ok()?;
     let _ = watcher.watch(&watch_root, RecursiveMode::Recursive);
     Some(watcher)
+}
+
+pub fn elements_overlap(a: &Element, b: &Element) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn apply_page_alignment(el: &mut Element, deck_w: f32, deck_h: f32, align: PageAlign) {
+    match align {
+        PageAlign::Top => el.y = 0.0,
+        PageAlign::Middle => el.y = ((deck_h - el.h) * 0.5).round(),
+        PageAlign::Bottom => el.y = (deck_h - el.h).round(),
+        PageAlign::Left => el.x = 0.0,
+        PageAlign::Center => el.x = ((deck_w - el.w) * 0.5).round(),
+        PageAlign::Right => el.x = (deck_w - el.w).round(),
+        PageAlign::CenterBoth => {
+            el.x = ((deck_w - el.w) * 0.5).round();
+            el.y = ((deck_h - el.h) * 0.5).round();
+        }
+    }
+}
+
+pub fn reorder_elements_vec(els: &mut Vec<Element>, dragged_id: &str, target_id: &str) {
+    let Some(from) = els.iter().position(|e| e.id == dragged_id) else {
+        return;
+    };
+    let Some(to) = els.iter().position(|e| e.id == target_id) else {
+        return;
+    };
+    if from == to {
+        return;
+    }
+    let item = els.remove(from);
+    let insert_idx = to.min(els.len());
+    els.insert(insert_idx, item);
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn overlap_detection_works() {
+        let a = Element::new_shape("A", ShapeKind::Rect, 100.0, 100.0, 200.0, 200.0);
+        let b = Element::new_shape("B", ShapeKind::Rect, 250.0, 250.0, 200.0, 200.0);
+        let c = Element::new_shape("C", ShapeKind::Rect, 400.0, 100.0, 100.0, 100.0);
+        assert!(elements_overlap(&a, &b));
+        assert!(!elements_overlap(&a, &c));
+    }
+
+    #[test]
+    fn page_alignment_positions_correctly() {
+        let mut el = Element::new_shape("Box", ShapeKind::Rect, 12.0, 34.0, 400.0, 200.0);
+        apply_page_alignment(&mut el, 1920.0, 1080.0, PageAlign::CenterBoth);
+        assert_eq!((el.x, el.y), (760.0, 440.0));
+        apply_page_alignment(&mut el, 1920.0, 1080.0, PageAlign::Top);
+        assert_eq!(el.y, 0.0);
+        apply_page_alignment(&mut el, 1920.0, 1080.0, PageAlign::Right);
+        assert_eq!(el.x, 1520.0);
+        apply_page_alignment(&mut el, 1920.0, 1080.0, PageAlign::Bottom);
+        assert_eq!(el.y, 880.0);
+        apply_page_alignment(&mut el, 1920.0, 1080.0, PageAlign::Left);
+        assert_eq!(el.x, 0.0);
+    }
+
+    #[test]
+    fn reorder_elements_moves_dragged_to_target_index() {
+        let mut els = vec![
+            Element::new_shape("Back", ShapeKind::Rect, 0.0, 0.0, 100.0, 100.0),
+            Element::new_shape("Mid", ShapeKind::Rect, 0.0, 0.0, 100.0, 100.0),
+            Element::new_shape("Front", ShapeKind::Rect, 0.0, 0.0, 100.0, 100.0),
+        ];
+        let back_id = els[0].id.clone();
+        let front_id = els[2].id.clone();
+        reorder_elements_vec(&mut els, &back_id, &front_id);
+        assert_eq!(els[2].id, back_id);
+        assert_eq!(els.len(), 3);
+    }
 }

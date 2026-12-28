@@ -407,19 +407,396 @@ pub enum TextAlign {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
-pub enum ShapeKind {
-    #[default]
-    Rect,
-    Ellipse,
-    Line,
-    Pill,
+pub enum ShapeCategory {
+    Lines,
+    Basic,
+    Polygons,
+    Stars,
+    Arrows,
+    Flowchart,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+impl ShapeCategory {
+    pub const ALL: &'static [ShapeCategory] = &[
+        ShapeCategory::Lines,
+        ShapeCategory::Basic,
+        ShapeCategory::Polygons,
+        ShapeCategory::Stars,
+        ShapeCategory::Arrows,
+        ShapeCategory::Flowchart,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShapeCategory::Lines => "Lines",
+            ShapeCategory::Basic => "Basic shapes",
+            ShapeCategory::Polygons => "Polygons",
+            ShapeCategory::Stars => "Stars",
+            ShapeCategory::Arrows => "Arrows",
+            ShapeCategory::Flowchart => "Flowchart",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    // Lines
+    Line,
+    DashedLine,
+    DottedLine,
+    ArrowLine,
+    DoubleArrowLine,
+    DotEndLine,
+    // Basic shapes
+    #[default]
+    Rect,
+    RoundedRect,
+    Ellipse,
+    Pill,
+    Triangle,
+    RightTriangle,
+    Diamond,
+    Semicircle,
+    // Polygons
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Parallelogram,
+    Trapezoid,
+    // Stars
+    Star4,
+    Star5,
+    Star6,
+    Star8,
+    Star12,
+    // Arrows
+    ArrowRight,
+    ArrowLeft,
+    ArrowUp,
+    ArrowDown,
+    ArrowDouble,
+    ChevronRight,
+    // Flowchart & Callouts
+    SpeechBubble,
+    FlowDecision,
+    FlowCylinder,
+    FlowDocument,
+    Cross,
+}
+
+impl ShapeKind {
+    pub const ALL: &'static [ShapeKind] = &[
+        // Lines
+        ShapeKind::Line,
+        ShapeKind::DashedLine,
+        ShapeKind::DottedLine,
+        ShapeKind::ArrowLine,
+        ShapeKind::DoubleArrowLine,
+        ShapeKind::DotEndLine,
+        // Basic shapes
+        ShapeKind::Rect,
+        ShapeKind::RoundedRect,
+        ShapeKind::Ellipse,
+        ShapeKind::Pill,
+        ShapeKind::Triangle,
+        ShapeKind::RightTriangle,
+        ShapeKind::Diamond,
+        ShapeKind::Semicircle,
+        // Polygons
+        ShapeKind::Pentagon,
+        ShapeKind::Hexagon,
+        ShapeKind::Octagon,
+        ShapeKind::Parallelogram,
+        ShapeKind::Trapezoid,
+        // Stars
+        ShapeKind::Star4,
+        ShapeKind::Star5,
+        ShapeKind::Star6,
+        ShapeKind::Star8,
+        ShapeKind::Star12,
+        // Arrows
+        ShapeKind::ArrowRight,
+        ShapeKind::ArrowLeft,
+        ShapeKind::ArrowUp,
+        ShapeKind::ArrowDown,
+        ShapeKind::ArrowDouble,
+        ShapeKind::ChevronRight,
+        // Flowchart & Callouts
+        ShapeKind::SpeechBubble,
+        ShapeKind::FlowDecision,
+        ShapeKind::FlowCylinder,
+        ShapeKind::FlowDocument,
+        ShapeKind::Cross,
+    ];
+
+    pub const FEATURED: &'static [ShapeKind] = &[
+        ShapeKind::RoundedRect,
+        ShapeKind::Ellipse,
+        ShapeKind::Line,
+        ShapeKind::ArrowLine,
+        ShapeKind::Triangle,
+        ShapeKind::Star5,
+    ];
+
+    pub fn all() -> &'static [ShapeKind] {
+        Self::ALL
+    }
+
+    pub fn by_category(cat: ShapeCategory) -> Vec<ShapeKind> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|s| s.category() == cat)
+            .collect()
+    }
+
+    pub const fn category(self) -> ShapeCategory {
+        match self {
+            ShapeKind::Line
+            | ShapeKind::DashedLine
+            | ShapeKind::DottedLine
+            | ShapeKind::ArrowLine
+            | ShapeKind::DoubleArrowLine
+            | ShapeKind::DotEndLine => ShapeCategory::Lines,
+
+            ShapeKind::Rect
+            | ShapeKind::RoundedRect
+            | ShapeKind::Ellipse
+            | ShapeKind::Pill
+            | ShapeKind::Triangle
+            | ShapeKind::RightTriangle
+            | ShapeKind::Diamond
+            | ShapeKind::Semicircle => ShapeCategory::Basic,
+
+            ShapeKind::Pentagon
+            | ShapeKind::Hexagon
+            | ShapeKind::Octagon
+            | ShapeKind::Parallelogram
+            | ShapeKind::Trapezoid => ShapeCategory::Polygons,
+
+            ShapeKind::Star4
+            | ShapeKind::Star5
+            | ShapeKind::Star6
+            | ShapeKind::Star8
+            | ShapeKind::Star12 => ShapeCategory::Stars,
+
+            ShapeKind::ArrowRight
+            | ShapeKind::ArrowLeft
+            | ShapeKind::ArrowUp
+            | ShapeKind::ArrowDown
+            | ShapeKind::ArrowDouble
+            | ShapeKind::ChevronRight => ShapeCategory::Arrows,
+
+            ShapeKind::SpeechBubble
+            | ShapeKind::FlowDecision
+            | ShapeKind::FlowCylinder
+            | ShapeKind::FlowDocument
+            | ShapeKind::Cross => ShapeCategory::Flowchart,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            ShapeKind::Line => "line",
+            ShapeKind::DashedLine => "dashed_line",
+            ShapeKind::DottedLine => "dotted_line",
+            ShapeKind::ArrowLine => "arrow_line",
+            ShapeKind::DoubleArrowLine => "double_arrow_line",
+            ShapeKind::DotEndLine => "dot_end_line",
+            ShapeKind::Rect => "rect",
+            ShapeKind::RoundedRect => "rounded_rect",
+            ShapeKind::Ellipse => "ellipse",
+            ShapeKind::Pill => "pill",
+            ShapeKind::Triangle => "triangle",
+            ShapeKind::RightTriangle => "right_triangle",
+            ShapeKind::Diamond => "diamond",
+            ShapeKind::Semicircle => "semicircle",
+            ShapeKind::Pentagon => "pentagon",
+            ShapeKind::Hexagon => "hexagon",
+            ShapeKind::Octagon => "octagon",
+            ShapeKind::Parallelogram => "parallelogram",
+            ShapeKind::Trapezoid => "trapezoid",
+            ShapeKind::Star4 => "star4",
+            ShapeKind::Star5 => "star5",
+            ShapeKind::Star6 => "star6",
+            ShapeKind::Star8 => "star8",
+            ShapeKind::Star12 => "star12",
+            ShapeKind::ArrowRight => "arrow_right",
+            ShapeKind::ArrowLeft => "arrow_left",
+            ShapeKind::ArrowUp => "arrow_up",
+            ShapeKind::ArrowDown => "arrow_down",
+            ShapeKind::ArrowDouble => "arrow_double",
+            ShapeKind::ChevronRight => "chevron_right",
+            ShapeKind::SpeechBubble => "speech_bubble",
+            ShapeKind::FlowDecision => "flow_decision",
+            ShapeKind::FlowCylinder => "flow_cylinder",
+            ShapeKind::FlowDocument => "flow_document",
+            ShapeKind::Cross => "cross",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<ShapeKind> {
+        Self::ALL.iter().copied().find(|s| s.slug() == slug)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShapeKind::Line => "Line",
+            ShapeKind::DashedLine => "Dashed Line",
+            ShapeKind::DottedLine => "Dotted Line",
+            ShapeKind::ArrowLine => "Arrow Line",
+            ShapeKind::DoubleArrowLine => "Double Arrow",
+            ShapeKind::DotEndLine => "Connector Line",
+            ShapeKind::Rect => "Square",
+            ShapeKind::RoundedRect => "Rounded Square",
+            ShapeKind::Ellipse => "Circle",
+            ShapeKind::Pill => "Pill",
+            ShapeKind::Triangle => "Triangle",
+            ShapeKind::RightTriangle => "Right Triangle",
+            ShapeKind::Diamond => "Diamond",
+            ShapeKind::Semicircle => "Semicircle",
+            ShapeKind::Pentagon => "Pentagon",
+            ShapeKind::Hexagon => "Hexagon",
+            ShapeKind::Octagon => "Octagon",
+            ShapeKind::Parallelogram => "Parallelogram",
+            ShapeKind::Trapezoid => "Trapezoid",
+            ShapeKind::Star4 => "4-Point Star",
+            ShapeKind::Star5 => "5-Point Star",
+            ShapeKind::Star6 => "6-Point Star",
+            ShapeKind::Star8 => "8-Point Burst",
+            ShapeKind::Star12 => "12-Point Seal",
+            ShapeKind::ArrowRight => "Right Arrow",
+            ShapeKind::ArrowLeft => "Left Arrow",
+            ShapeKind::ArrowUp => "Up Arrow",
+            ShapeKind::ArrowDown => "Down Arrow",
+            ShapeKind::ArrowDouble => "Two-Way Arrow",
+            ShapeKind::ChevronRight => "Chevron",
+            ShapeKind::SpeechBubble => "Speech Bubble",
+            ShapeKind::FlowDecision => "Decision",
+            ShapeKind::FlowCylinder => "Database",
+            ShapeKind::FlowDocument => "Document",
+            ShapeKind::Cross => "Plus / Cross",
+        }
+    }
+
+    pub const fn keywords(self) -> &'static [&'static str] {
+        match self {
+            ShapeKind::Line => &["line", "divider", "rule", "stroke"],
+            ShapeKind::DashedLine => &["line", "dashed", "divider", "separator"],
+            ShapeKind::DottedLine => &["line", "dotted", "divider", "dots"],
+            ShapeKind::ArrowLine => &["line", "arrow", "pointer", "connector"],
+            ShapeKind::DoubleArrowLine => &["line", "arrow", "double", "bidirectional"],
+            ShapeKind::DotEndLine => &["line", "dot", "connector", "node"],
+            ShapeKind::Rect => &["square", "rectangle", "box", "card", "basic"],
+            ShapeKind::RoundedRect => &["rounded", "square", "rectangle", "card", "box"],
+            ShapeKind::Ellipse => &["circle", "oval", "ellipse", "round", "dot"],
+            ShapeKind::Pill => &["pill", "capsule", "button", "stadium", "rounded"],
+            ShapeKind::Triangle => &["triangle", "pyramid", "cone", "delta", "basic"],
+            ShapeKind::RightTriangle => &["triangle", "right", "corner", "wedge"],
+            ShapeKind::Diamond => &["diamond", "rhombus", "gem", "basic"],
+            ShapeKind::Semicircle => &["semicircle", "half", "dome", "arc"],
+            ShapeKind::Pentagon => &["pentagon", "polygon", "5-sided"],
+            ShapeKind::Hexagon => &["hexagon", "polygon", "6-sided", "honeycomb"],
+            ShapeKind::Octagon => &["octagon", "polygon", "8-sided", "stop"],
+            ShapeKind::Parallelogram => &["parallelogram", "polygon", "slant", "skew"],
+            ShapeKind::Trapezoid => &["trapezoid", "polygon", "funnel"],
+            ShapeKind::Star4 => &["star", "sparkle", "4-point", "glint"],
+            ShapeKind::Star5 => &["star", "5-point", "rating", "favorite"],
+            ShapeKind::Star6 => &["star", "6-point", "hexagram", "burst"],
+            ShapeKind::Star8 => &["star", "8-point", "burst", "badge", "seal"],
+            ShapeKind::Star12 => &["star", "12-point", "seal", "sunburst", "sticker"],
+            ShapeKind::ArrowRight => &["arrow", "right", "next", "forward", "direction"],
+            ShapeKind::ArrowLeft => &["arrow", "left", "back", "previous", "direction"],
+            ShapeKind::ArrowUp => &["arrow", "up", "increase", "growth", "direction"],
+            ShapeKind::ArrowDown => &["arrow", "down", "decrease", "drop", "direction"],
+            ShapeKind::ArrowDouble => &["arrow", "double", "both", "swap", "two-way"],
+            ShapeKind::ChevronRight => &["chevron", "arrow", "step", "process", "banner"],
+            ShapeKind::SpeechBubble => &["speech", "bubble", "callout", "chat", "quote"],
+            ShapeKind::FlowDecision => &["flowchart", "decision", "diamond", "branch"],
+            ShapeKind::FlowCylinder => &["flowchart", "database", "cylinder", "storage"],
+            ShapeKind::FlowDocument => &["flowchart", "document", "page", "file", "wave"],
+            ShapeKind::Cross => &["plus", "cross", "add", "medical", "symbol"],
+        }
+    }
+
+    pub const fn default_size(self) -> (f32, f32) {
+        match self {
+            ShapeKind::Line
+            | ShapeKind::DashedLine
+            | ShapeKind::DottedLine
+            | ShapeKind::ArrowLine
+            | ShapeKind::DoubleArrowLine
+            | ShapeKind::DotEndLine => (560.0, 40.0),
+            ShapeKind::Pill => (360.0, 120.0),
+            ShapeKind::Semicircle => (320.0, 170.0),
+            ShapeKind::ArrowRight
+            | ShapeKind::ArrowLeft
+            | ShapeKind::ArrowDouble
+            | ShapeKind::ChevronRight => (340.0, 160.0),
+            ShapeKind::ArrowUp | ShapeKind::ArrowDown => (160.0, 320.0),
+            ShapeKind::SpeechBubble => (360.0, 260.0),
+            ShapeKind::FlowCylinder | ShapeKind::FlowDocument => (260.0, 220.0),
+            _ => (280.0, 280.0),
+        }
+    }
+
+    pub const fn is_line_like(self) -> bool {
+        matches!(
+            self,
+            ShapeKind::Line
+                | ShapeKind::DashedLine
+                | ShapeKind::DottedLine
+                | ShapeKind::ArrowLine
+                | ShapeKind::DoubleArrowLine
+                | ShapeKind::DotEndLine
+        )
+    }
+
+    pub fn matches_query(self, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        self.label().to_ascii_lowercase().contains(&q)
+            || self.category().label().to_ascii_lowercase().contains(&q)
+            || self.keywords().iter().any(|kw| kw.contains(&q))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameCategory {
+    Basic,
+    FilmAndPhoto,
+    Devices,
+    PaperAndOrganic,
+}
+
+impl FrameCategory {
+    pub const ALL: &'static [FrameCategory] = &[
+        FrameCategory::Basic,
+        FrameCategory::FilmAndPhoto,
+        FrameCategory::Devices,
+        FrameCategory::PaperAndOrganic,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            FrameCategory::Basic => "Basic shapes",
+            FrameCategory::FilmAndPhoto => "Film and photo",
+            FrameCategory::Devices => "Devices",
+            FrameCategory::PaperAndOrganic => "Paper & organic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameMask {
+    // Basic shapes
     Rect,
     #[default]
     RoundedRect,
@@ -427,29 +804,207 @@ pub enum FrameMask {
     Squircle,
     Arch,
     Pill,
+    Triangle,
+    Hexagon,
+    Diamond,
+    Star,
+    // Film and photo
+    Polaroid,
+    FilmStrip,
+    Postcard,
+    // Devices
+    Phone,
+    Monitor,
+    Tablet,
+    Laptop,
+    // Paper & Organic
+    TornPaper,
+    Flower,
+    BlobSoft,
+    BlobWave,
 }
 
 impl FrameMask {
+    pub const ALL: &'static [FrameMask] = &[
+        // Basic shapes
+        FrameMask::Rect,
+        FrameMask::RoundedRect,
+        FrameMask::Circle,
+        FrameMask::Squircle,
+        FrameMask::Arch,
+        FrameMask::Pill,
+        FrameMask::Triangle,
+        FrameMask::Hexagon,
+        FrameMask::Diamond,
+        FrameMask::Star,
+        // Film and photo
+        FrameMask::Polaroid,
+        FrameMask::FilmStrip,
+        FrameMask::Postcard,
+        // Devices
+        FrameMask::Phone,
+        FrameMask::Monitor,
+        FrameMask::Tablet,
+        FrameMask::Laptop,
+        // Paper & Organic
+        FrameMask::TornPaper,
+        FrameMask::Flower,
+        FrameMask::BlobSoft,
+        FrameMask::BlobWave,
+    ];
+
+    pub const FEATURED: &'static [FrameMask] = &[
+        FrameMask::RoundedRect,
+        FrameMask::Circle,
+        FrameMask::Polaroid,
+        FrameMask::Phone,
+    ];
+
     pub fn all() -> &'static [FrameMask] {
-        &[
-            FrameMask::RoundedRect,
-            FrameMask::Circle,
-            FrameMask::Arch,
-            FrameMask::Squircle,
-            FrameMask::Pill,
-            FrameMask::Rect,
-        ]
+        Self::ALL
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn by_category(cat: FrameCategory) -> Vec<FrameMask> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|m| m.category() == cat)
+            .collect()
+    }
+
+    pub const fn category(self) -> FrameCategory {
         match self {
-            FrameMask::Rect => "Rect",
+            FrameMask::Rect
+            | FrameMask::RoundedRect
+            | FrameMask::Circle
+            | FrameMask::Squircle
+            | FrameMask::Arch
+            | FrameMask::Pill
+            | FrameMask::Triangle
+            | FrameMask::Hexagon
+            | FrameMask::Diamond
+            | FrameMask::Star => FrameCategory::Basic,
+
+            FrameMask::Polaroid | FrameMask::FilmStrip | FrameMask::Postcard => {
+                FrameCategory::FilmAndPhoto
+            }
+
+            FrameMask::Phone | FrameMask::Monitor | FrameMask::Tablet | FrameMask::Laptop => {
+                FrameCategory::Devices
+            }
+
+            FrameMask::TornPaper
+            | FrameMask::Flower
+            | FrameMask::BlobSoft
+            | FrameMask::BlobWave => FrameCategory::PaperAndOrganic,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            FrameMask::Rect => "rect",
+            FrameMask::RoundedRect => "rounded_rect",
+            FrameMask::Circle => "circle",
+            FrameMask::Squircle => "squircle",
+            FrameMask::Arch => "arch",
+            FrameMask::Pill => "pill",
+            FrameMask::Triangle => "triangle",
+            FrameMask::Hexagon => "hexagon",
+            FrameMask::Diamond => "diamond",
+            FrameMask::Star => "star",
+            FrameMask::Polaroid => "polaroid",
+            FrameMask::FilmStrip => "film_strip",
+            FrameMask::Postcard => "postcard",
+            FrameMask::Phone => "phone",
+            FrameMask::Monitor => "monitor",
+            FrameMask::Tablet => "tablet",
+            FrameMask::Laptop => "laptop",
+            FrameMask::TornPaper => "torn_paper",
+            FrameMask::Flower => "flower",
+            FrameMask::BlobSoft => "blob_soft",
+            FrameMask::BlobWave => "blob_wave",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            FrameMask::Rect => "Square",
             FrameMask::RoundedRect => "Rounded",
             FrameMask::Circle => "Circle",
             FrameMask::Squircle => "Squircle",
             FrameMask::Arch => "Arch",
             FrameMask::Pill => "Pill",
+            FrameMask::Triangle => "Triangle",
+            FrameMask::Hexagon => "Hexagon",
+            FrameMask::Diamond => "Diamond",
+            FrameMask::Star => "Star",
+            FrameMask::Polaroid => "Polaroid",
+            FrameMask::FilmStrip => "Film Strip",
+            FrameMask::Postcard => "Postcard",
+            FrameMask::Phone => "Phone",
+            FrameMask::Monitor => "Monitor",
+            FrameMask::Tablet => "Tablet",
+            FrameMask::Laptop => "Laptop",
+            FrameMask::TornPaper => "Torn Paper",
+            FrameMask::Flower => "Flower",
+            FrameMask::BlobSoft => "Soft Blob",
+            FrameMask::BlobWave => "Organic Blob",
         }
+    }
+
+    pub const fn keywords(self) -> &'static [&'static str] {
+        match self {
+            FrameMask::Rect => &["square", "rectangle", "box", "basic", "frame"],
+            FrameMask::RoundedRect => &["rounded", "square", "card", "basic", "frame"],
+            FrameMask::Circle => &["circle", "round", "avatar", "profile", "basic"],
+            FrameMask::Squircle => &["squircle", "ios", "app", "rounded"],
+            FrameMask::Arch => &["arch", "window", "door", "editorial"],
+            FrameMask::Pill => &["pill", "capsule", "oval", "stadium"],
+            FrameMask::Triangle => &["triangle", "pyramid", "basic"],
+            FrameMask::Hexagon => &["hexagon", "polygon", "honeycomb"],
+            FrameMask::Diamond => &["diamond", "rhombus", "gem"],
+            FrameMask::Star => &["star", "sparkle", "badge"],
+            FrameMask::Polaroid => &["polaroid", "photo", "instant", "film", "camera"],
+            FrameMask::FilmStrip => &["film", "strip", "cinema", "movie", "photo"],
+            FrameMask::Postcard => &["postcard", "photo", "border", "gallery", "print"],
+            FrameMask::Phone => &["phone", "iphone", "mobile", "smartphone", "device", "mockup"],
+            FrameMask::Monitor => &["monitor", "desktop", "imac", "screen", "device", "mockup"],
+            FrameMask::Tablet => &["tablet", "ipad", "screen", "device", "mockup"],
+            FrameMask::Laptop => &["laptop", "macbook", "computer", "device", "mockup"],
+            FrameMask::TornPaper => &["paper", "torn", "ripped", "collage", "scrapbook"],
+            FrameMask::Flower => &["flower", "scallop", "bloom", "petal", "organic"],
+            FrameMask::BlobSoft => &["blob", "organic", "abstract", "splash", "fluid"],
+            FrameMask::BlobWave => &["blob", "wave", "organic", "abstract", "pebble"],
+        }
+    }
+
+    pub const fn default_size(self) -> (f32, f32) {
+        match self {
+            FrameMask::Circle | FrameMask::Squircle | FrameMask::Hexagon | FrameMask::Diamond | FrameMask::Star | FrameMask::Flower => (460.0, 460.0),
+            FrameMask::Arch => (500.0, 640.0),
+            FrameMask::Pill => (680.0, 340.0),
+            FrameMask::Triangle => (500.0, 440.0),
+            FrameMask::Polaroid => (460.0, 560.0),
+            FrameMask::FilmStrip => (680.0, 260.0),
+            FrameMask::Postcard => (640.0, 460.0),
+            FrameMask::Phone => (340.0, 680.0),
+            FrameMask::Monitor => (720.0, 520.0),
+            FrameMask::Tablet => (480.0, 640.0),
+            FrameMask::Laptop => (760.0, 480.0),
+            FrameMask::TornPaper => (640.0, 460.0),
+            FrameMask::BlobSoft | FrameMask::BlobWave => (520.0, 460.0),
+            FrameMask::Rect | FrameMask::RoundedRect => (640.0, 480.0),
+        }
+    }
+
+    pub fn matches_query(self, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        self.label().to_ascii_lowercase().contains(&q)
+            || self.category().label().to_ascii_lowercase().contains(&q)
+            || self.keywords().iter().any(|kw| kw.contains(&q))
     }
 }
 
