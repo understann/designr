@@ -492,6 +492,15 @@ fn render_element_visual(
                     ImageFit::Cover => ObjectFit::Cover,
                     ImageFit::Contain => ObjectFit::Contain,
                 };
+                let is_svg = img_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+                if is_svg {
+                    if let Some(rendered) = element_cache::local_svg_image(&img_path, w, h) {
+                        return frame.child(img(rendered).size_full().object_fit(obj_fit));
+                    }
+                }
                 frame.child(img(img_path).size_full().object_fit(obj_fit))
             } else {
                 frame

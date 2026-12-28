@@ -49,6 +49,7 @@ pub fn render_bottom_slide_strip(
                 ws.input_focus = InputFocus::SlideStrip;
                 ws.active_slide = i;
                 ws.select_element(None);
+                ws.prewarm_adjacent_slides(cx);
                 cx.notify();
             }))
             .child(canvas::render_slide_thumbnail(

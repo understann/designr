@@ -503,6 +503,12 @@ impl DeisgnrWorkspace {
         };
 
         ws.start_background_ticker(cx);
+        cx.background_executor()
+            .spawn(async move {
+                deisgnr_core::warm_font_database();
+            })
+            .detach();
+        ws.prewarm_adjacent_slides(cx);
         if ws.auto_check_updates {
             ws.check_for_updates(cx);
         }
@@ -932,6 +938,36 @@ impl DeisgnrWorkspace {
             ws.active_slide_mut().elements.retain(|e| e.id != id);
         });
         self.select_element(None);
+    }
+
+    pub fn prewarm_adjacent_slides(&self, cx: &mut Context<Self>) {
+        let total = self.deck.slides.len();
+        if total == 0 {
+            return;
+        }
+        let mut indices = vec![self.active_slide];
+        if self.active_slide > 0 {
+            indices.push(self.active_slide - 1);
+        }
+        if self.active_slide + 1 < total {
+            indices.push(self.active_slide + 1);
+        }
+        let slides: Vec<Slide> = indices
+            .into_iter()
+            .filter_map(|i| self.deck.slides.get(i).cloned())
+            .collect();
+        let deck_w = self.deck.width;
+        let deck_h = self.deck.height;
+        let scale = self.stage_scale;
+        let root = self.handle.root.clone();
+
+        cx.background_executor()
+            .spawn(async move {
+                for slide in &slides {
+                    crate::element_cache::prewarm_slide(slide, deck_w, deck_h, scale, &root);
+                }
+            })
+            .detach();
     }
 
     pub fn go_prev_slide(&mut self) {
@@ -2376,10 +2412,12 @@ impl DeisgnrWorkspace {
                 match key {
                     "left" | "up" => {
                         self.go_prev_slide();
+                        self.prewarm_adjacent_slides(cx);
                         cx.notify();
                     }
                     "right" | "down" => {
                         self.go_next_slide();
+                        self.prewarm_adjacent_slides(cx);
                         cx.notify();
                     }
                     "escape" => {
@@ -2406,6 +2444,7 @@ impl DeisgnrWorkspace {
                             self.nudge_selected(-step, 0.0, cx);
                         } else {
                             self.go_prev_slide();
+                            self.prewarm_adjacent_slides(cx);
                             cx.notify();
                         }
                     }
@@ -2414,6 +2453,7 @@ impl DeisgnrWorkspace {
                             self.nudge_selected(step, 0.0, cx);
                         } else {
                             self.go_next_slide();
+                            self.prewarm_adjacent_slides(cx);
                             cx.notify();
                         }
                     }

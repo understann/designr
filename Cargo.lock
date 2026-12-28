@@ -889,10 +889,12 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "image",
  "notify",
  "objc",
  "serde",
  "serde_json",
+ "smallvec",
  "uuid",
  "web-time",
 ]

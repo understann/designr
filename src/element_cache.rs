@@ -1,38 +1,55 @@
 use deisgnr_core::{
-    Deck, Element, ElementKind, Fill, FrameMask, Slide, geometry, rasterize_svg_png,
+    Deck, Element, ElementKind, Fill, FrameMask, ShapeKind, Slide, geometry, rasterize_svg_bgra,
     render_background_svg, render_single_element_svg, render_slide_svg,
 };
-use gpui::{Image, ImageFormat};
+use gpui::RenderImage;
+use image::{Frame, RgbaImage};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
-const MAX_ELEMENT_CACHE_ENTRIES: usize = 96;
+const MAX_ELEMENT_CACHE_ENTRIES: usize = 128;
 const MAX_SLIDE_THUMB_CACHE_ENTRIES: usize = 64;
+const MAX_LOCAL_SVG_CACHE_ENTRIES: usize = 64;
 
-fn frame_thumb_cache() -> &'static Mutex<HashMap<FrameMask, Arc<Image>>> {
-    static CACHE: OnceLock<Mutex<HashMap<FrameMask, Arc<Image>>>> = OnceLock::new();
+fn frame_thumb_cache() -> &'static Mutex<HashMap<FrameMask, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<FrameMask, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn element_render_cache() -> &'static Mutex<HashMap<u64, Arc<Image>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<Image>>>> = OnceLock::new();
+fn element_render_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn slide_thumb_cache() -> &'static Mutex<HashMap<u64, Arc<Image>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<Image>>>> = OnceLock::new();
+fn slide_thumb_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn background_cache() -> &'static Mutex<HashMap<u64, Arc<Image>>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<Image>>>> = OnceLock::new();
+fn background_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Returns a cached rasterized `Image` for a `Fill::LinearGradient` slide background.
-pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<Image>> {
+fn local_svg_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<RenderImage>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn svg_to_render_image(svg: &str, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    let (w, h, bgra) = rasterize_svg_bgra(svg, width, height).ok()?;
+    let buffer = RgbaImage::from_raw(w, h, bgra)?;
+    Some(Arc::new(RenderImage::new(SmallVec::from_const([
+        Frame::new(buffer),
+    ]))))
+}
+
+/// Returns a cached synchronous `RenderImage` for a `Fill::LinearGradient` slide background.
+pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<RenderImage>> {
     let mut hasher = DefaultHasher::new();
     format!("{bg:?}").hash(&mut hasher);
     let aspect = ((width / height.max(1.0)) * 100.0).round() as i32;
@@ -48,8 +65,7 @@ pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<
     let rw = 320u32;
     let rh = ((320.0 * height / width.max(1.0)).round() as u32).clamp(64, 640);
     let svg = render_background_svg(bg, rw as f32, rh as f32);
-    let png = rasterize_svg_png(&svg, rw, rh).ok()?;
-    let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+    let image = svg_to_render_image(&svg, rw, rh)?;
 
     if let Ok(mut guard) = background_cache().lock() {
         if guard.len() >= 32 {
@@ -60,7 +76,7 @@ pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<
     Some(image)
 }
 
-/// Returns a cached pixel-accurate 2× Retina thumbnail `Image` of `slide` rendered via `render_slide_svg`.
+/// Returns a cached pixel-accurate 2× Retina thumbnail `RenderImage` of `slide` rendered via `render_slide_svg`.
 pub fn slide_thumbnail_image(
     slide: &Slide,
     deck_w: f32,
@@ -68,7 +84,7 @@ pub fn slide_thumbnail_image(
     thumb_w: f32,
     thumb_h: f32,
     project_root: Option<&Path>,
-) -> Option<Arc<Image>> {
+) -> Option<Arc<RenderImage>> {
     let pw = ((thumb_w * 2.0).round() as u32).clamp(48, 640);
     let ph = ((thumb_h * 2.0).round() as u32).clamp(48, 640);
 
@@ -96,8 +112,7 @@ pub fn slide_thumbnail_image(
     temp_deck.height = deck_h;
     temp_deck.slides = vec![slide.clone()];
     let svg = render_slide_svg(&temp_deck, &temp_deck.slides[0], project_root);
-    let png = rasterize_svg_png(&svg, pw, ph).ok()?;
-    let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+    let image = svg_to_render_image(&svg, pw, ph)?;
 
     if let Ok(mut guard) = slide_thumb_cache().lock() {
         if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
@@ -108,8 +123,8 @@ pub fn slide_thumbnail_image(
     Some(image)
 }
 
-/// Returns a cached Canva-style sky/cloud/hills thumbnail `Image` for `mask`.
-pub fn frame_thumbnail(mask: FrameMask) -> Option<Arc<Image>> {
+/// Returns a cached Canva-style sky/cloud/hills thumbnail `RenderImage` for `mask`.
+pub fn frame_thumbnail(mask: FrameMask) -> Option<Arc<RenderImage>> {
     if let Ok(guard) = frame_thumb_cache().lock() {
         if let Some(img) = guard.get(&mask) {
             return Some(Arc::clone(img));
@@ -123,8 +138,7 @@ pub fn frame_thumbnail(mask: FrameMask) -> Option<Arc<Image>> {
     let th = (dh * scale).round().clamp(44.0, max_dim) as u32;
 
     let svg = geometry::frame_placeholder_svg(mask, tw as f32, th as f32);
-    let png = rasterize_svg_png(&svg, tw, th).ok()?;
-    let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+    let image = svg_to_render_image(&svg, tw, th)?;
 
     if let Ok(mut guard) = frame_thumb_cache().lock() {
         guard.insert(mask, Arc::clone(&image));
@@ -132,13 +146,55 @@ pub fn frame_thumbnail(mask: FrameMask) -> Option<Arc<Image>> {
     Some(image)
 }
 
-/// Returns a cached rasterized `Image` for any complex `Shape` or `ImageFrame` on the live canvas.
+/// Synchronously rasterize and cache a local `.svg` file into a `RenderImage` so it paints
+/// immediately on Frame 0 with zero async GPUI loading flash.
+pub fn local_svg_image(path: &Path, display_w: f32, display_h: f32) -> Option<Arc<RenderImage>> {
+    let dw = display_w.max(1.0);
+    let dh = display_h.max(1.0);
+    let max_px = 1024.0_f32;
+    let pixel_scale = (2.0_f32).min(max_px / dw.max(dh));
+    let qw = ((dw * pixel_scale).round() as u32).clamp(16, 1024);
+    let qh = ((dh * pixel_scale).round() as u32).clamp(16, 1024);
+
+    let mtime_ns = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    mtime_ns.hash(&mut hasher);
+    qw.hash(&mut hasher);
+    qh.hash(&mut hasher);
+    let key = hasher.finish();
+
+    if let Ok(guard) = local_svg_cache().lock() {
+        if let Some(img) = guard.get(&key) {
+            return Some(Arc::clone(img));
+        }
+    }
+
+    let svg_str = std::fs::read_to_string(path).ok()?;
+    let image = svg_to_render_image(&svg_str, qw, qh)?;
+
+    if let Ok(mut guard) = local_svg_cache().lock() {
+        if guard.len() >= MAX_LOCAL_SVG_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&image));
+    }
+    Some(image)
+}
+
+/// Returns a cached synchronous `RenderImage` for any complex `Shape` or `ImageFrame` on the live canvas.
 pub fn rasterized_element_image(
     el: &Element,
     display_w: f32,
     display_h: f32,
     project_root: Option<&Path>,
-) -> Option<Arc<Image>> {
+) -> Option<Arc<RenderImage>> {
     // Scale uniformly to <= 1024px on the longest edge so aspect ratio is preserved exactly
     let dw = display_w.max(1.0);
     let dh = display_h.max(1.0);
@@ -200,8 +256,7 @@ pub fn rasterized_element_image(
     }
 
     let svg = render_single_element_svg(el, project_root);
-    let png = rasterize_svg_png(&svg, qw, qh).ok()?;
-    let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+    let image = svg_to_render_image(&svg, qw, qh)?;
 
     if let Ok(mut guard) = element_render_cache().lock() {
         if guard.len() >= MAX_ELEMENT_CACHE_ENTRIES {
@@ -210,4 +265,73 @@ pub fn rasterized_element_image(
         guard.insert(key, Arc::clone(&image));
     }
     Some(image)
+}
+
+/// Pre-warm gradient backgrounds, complex shapes, masked frames, and local `.svg` images
+/// for a slide on a background thread so flipping to that slide renders instantaneously.
+pub fn prewarm_slide(
+    slide: &Slide,
+    deck_w: f32,
+    deck_h: f32,
+    stage_scale: f32,
+    project_root: &Path,
+) {
+    if matches!(slide.background, Fill::LinearGradient { .. }) {
+        let _ = slide_background_image(&slide.background, deck_w, deck_h);
+    }
+    let scale = stage_scale.max(0.2);
+    for el in &slide.elements {
+        if !el.visible {
+            continue;
+        }
+        let w = el.w * scale;
+        let h = el.h * scale;
+        match &el.kind {
+            ElementKind::Shape { shape, fill, .. } => {
+                let needs_svg = !matches!(
+                    shape,
+                    ShapeKind::Rect
+                        | ShapeKind::RoundedRect
+                        | ShapeKind::Pill
+                        | ShapeKind::Ellipse
+                        | ShapeKind::Line
+                ) || matches!(fill, Fill::LinearGradient { .. })
+                    || el.rotation.abs() > 0.01;
+                if needs_svg {
+                    let _ = rasterized_element_image(el, w, h, Some(project_root));
+                }
+            }
+            ElementKind::ImageFrame { mask, src, .. } => {
+                let is_simple_mask = matches!(
+                    mask,
+                    FrameMask::Rect
+                        | FrameMask::RoundedRect
+                        | FrameMask::Circle
+                        | FrameMask::Squircle
+                        | FrameMask::Arch
+                        | FrameMask::Pill
+                );
+                let resolved = src.as_deref().map(|s| {
+                    let p = Path::new(s);
+                    if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        project_root.join(p)
+                    }
+                });
+                let exists = resolved.as_ref().is_some_and(|p| p.exists());
+                if !exists || !is_simple_mask {
+                    let _ = rasterized_element_image(el, w, h, Some(project_root));
+                } else if let Some(p) = resolved {
+                    if p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+                    {
+                        let _ = local_svg_image(&p, w, h);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }

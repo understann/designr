@@ -8,7 +8,8 @@ pub mod templates;
 
 pub use export::{
     ExportQuality, export_deck_pdf, export_deck_pdf_with_scale, export_deck_pngs, export_slide_png,
-    rasterize_svg_png, render_background_svg, render_single_element_svg, render_slide_svg,
+    rasterize_svg_bgra, rasterize_svg_png, render_background_svg, render_single_element_svg,
+    render_slide_svg, warm_font_database,
 };
 pub use history::History;
 pub use model::*;

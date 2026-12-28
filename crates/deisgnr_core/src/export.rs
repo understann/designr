@@ -52,13 +52,33 @@ impl ExportQuality {
     }
 }
 
-fn font_database() -> &'static resvg::usvg::fontdb::Database {
-    static DB: OnceLock<resvg::usvg::fontdb::Database> = OnceLock::new();
+fn font_database() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = resvg::usvg::fontdb::Database::new();
         db.load_system_fonts();
-        db
+        std::sync::Arc::new(db)
     })
+}
+
+fn empty_font_database() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| std::sync::Arc::new(resvg::usvg::fontdb::Database::new()))
+}
+
+/// Pre-initialize the system font database (call once on a background thread at app startup).
+pub fn warm_font_database() {
+    let _ = font_database();
+}
+
+fn usvg_options_for_svg(svg: &str) -> resvg::usvg::Options<'static> {
+    let mut opt = resvg::usvg::Options::default();
+    if svg.contains("<text") {
+        opt.fontdb = std::sync::Arc::clone(font_database());
+    } else {
+        opt.fontdb = std::sync::Arc::clone(empty_font_database());
+    }
+    opt
 }
 
 /// Deterministic SVG rendering of a single slide (supports gradients, shapes, masked ImageFrames, badges, and text).
@@ -523,8 +543,7 @@ pub fn render_single_element_svg(el: &Element, project_root: Option<&Path>) -> S
 
 /// Rasterize an arbitrary SVG string to PNG-encoded bytes at `(width, height)` pixels.
 pub fn rasterize_svg_png(svg: &str, width: u32, height: u32) -> Result<Vec<u8>> {
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb = std::sync::Arc::new(font_database().clone());
+    let opt = usvg_options_for_svg(svg);
     let tree = resvg::usvg::Tree::from_str(svg, &opt).context("parse SVG for rasterization")?;
     let w = width.max(1);
     let h = height.max(1);
@@ -535,6 +554,35 @@ pub fn rasterize_svg_png(svg: &str, width: u32, height: u32) -> Result<Vec<u8>> 
     let transform = tiny_skia::Transform::from_scale(sx, sy);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     pixmap.encode_png().context("encode PNG")
+}
+
+/// Rasterize an arbitrary SVG string directly to straight BGRA bytes `(width, height, bgra)`
+/// suitable for synchronous `gpui::RenderImage` upload (zero PNG encode/decode overhead).
+pub fn rasterize_svg_bgra(svg: &str, width: u32, height: u32) -> Result<(u32, u32, Vec<u8>)> {
+    let opt = usvg_options_for_svg(svg);
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).context("parse SVG for BGRA rasterization")?;
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).context("allocate pixmap")?;
+    let tree_size = tree.size();
+    let sx = w as f32 / tree_size.width().max(1.0);
+    let sy = h as f32 / tree_size.height().max(1.0);
+    let transform = tiny_skia::Transform::from_scale(sx, sy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // tiny_skia outputs premultiplied RGBA; convert in-place to straight BGRA for GPUI RenderImage
+    let mut bytes = pixmap.take();
+    for px in bytes.chunks_exact_mut(4) {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            let af = a as f32 / 255.0;
+            px[0] = ((px[0] as f32 / af).round().min(255.0)) as u8;
+            px[1] = ((px[1] as f32 / af).round().min(255.0)) as u8;
+            px[2] = ((px[2] as f32 / af).round().min(255.0)) as u8;
+        }
+        px.swap(0, 2);
+    }
+    Ok((w, h, bytes))
 }
 
 fn encode_image_data_uri(path: &Path) -> Result<String> {
@@ -561,8 +609,7 @@ fn rasterize_slide(
     scale: f32,
 ) -> Result<tiny_skia::Pixmap> {
     let svg = render_slide_svg(deck, slide, project_root);
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb = std::sync::Arc::new(font_database().clone());
+    let opt = usvg_options_for_svg(&svg);
     let tree = resvg::usvg::Tree::from_str(&svg, &opt).context("parse generated slide SVG")?;
     let width = ((deck.width * scale).round() as u32).max(1);
     let height = ((deck.height * scale).round() as u32).max(1);
@@ -855,5 +902,15 @@ mod tests {
         assert!(ShapeKind::ArrowRight.matches_query("arrow"));
         assert!(FrameMask::Phone.matches_query("iphone"));
         assert!(FrameMask::Polaroid.matches_query("photo"));
+    }
+
+    #[test]
+    fn rasterize_svg_bgra_outputs_straight_bgra() {
+        let red_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8"><rect x="0" y="0" width="8" height="8" fill="#FF0000" /></svg>"##;
+        let (w, h, bgra) = rasterize_svg_bgra(red_svg, 8, 8).unwrap();
+        assert_eq!((w, h), (8, 8));
+        assert_eq!(bgra.len(), 8 * 8 * 4);
+        // Pure red (#FF0000) in BGRA is [0, 0, 255, 255]
+        assert_eq!(&bgra[0..4], &[0, 0, 255, 255]);
     }
 }
