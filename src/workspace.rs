@@ -316,6 +316,7 @@ pub struct DeisgnrWorkspace {
 
     pub handle: ProjectHandle,
     pub deck: Deck,
+    pub deck_rev: u64,
     pub history: History,
     pub active_slide: usize,
     pub selected_id: Option<String>,
@@ -450,6 +451,7 @@ impl DeisgnrWorkspace {
             text_all_selected: false,
             handle,
             deck,
+            deck_rev: 1,
             history: History::new(),
             active_slide: 0,
             selected_id: None,
@@ -577,6 +579,7 @@ impl DeisgnrWorkspace {
                                     ws.reload_retry_until = None;
                                     ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
                                     ws.deck = reloaded;
+                                    ws.deck_rev = ws.deck_rev.wrapping_add(1);
                                     if ws.active_slide >= ws.deck.slides.len() {
                                         ws.active_slide = ws.deck.slides.len().saturating_sub(1);
                                     }
@@ -836,6 +839,7 @@ impl DeisgnrWorkspace {
     }
 
     pub fn record_and_save(&mut self) {
+        self.deck_rev = self.deck_rev.wrapping_add(1);
         let _ = self.handle.save(&self.deck);
         self.last_disk_fingerprint = self.handle.disk_fingerprint();
     }
@@ -1474,6 +1478,7 @@ impl DeisgnrWorkspace {
                             ws.cancel_active_turn();
                             ws.handle = handle;
                             ws.deck = deck;
+                            ws.deck_rev = ws.deck_rev.wrapping_add(1);
                             ws.active_slide = 0;
                             ws.selected_id = None;
                             ws.history = History::new();

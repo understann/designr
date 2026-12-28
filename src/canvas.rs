@@ -28,6 +28,10 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
 
     let selected_id = ws.selected_id.clone();
     let hovered_id = ws.hovered_id.clone();
+    let resizing_id = match &ws.drag {
+        Some(DragMode::Resize { element_id, .. }) => Some(element_id.clone()),
+        _ => None,
+    };
     let inline_editing = ws.input_focus == InputFocus::InlineText;
 
     let elements: Vec<_> = slide
@@ -37,11 +41,13 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         .map(|el| {
             let is_selected = selected_id.as_deref() == Some(el.id.as_str());
             let is_hovered = hovered_id.as_deref() == Some(el.id.as_str());
+            let is_resizing = resizing_id.as_deref() == Some(el.id.as_str());
             render_element(
                 el,
                 scale,
                 is_selected,
                 is_hovered,
+                is_resizing,
                 is_selected && inline_editing,
                 &ws.handle,
                 cx,
@@ -260,6 +266,20 @@ pub fn render_slide_thumbnail(
     thumb_h: f32,
     project_root: Option<&std::path::Path>,
 ) -> gpui::Div {
+    render_slide_thumbnail_ex(slide, deck_w, deck_h, thumb_w, thumb_h, project_root, None, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_slide_thumbnail_ex(
+    slide: &deisgnr_core::Slide,
+    deck_w: f32,
+    deck_h: f32,
+    thumb_w: f32,
+    thumb_h: f32,
+    project_root: Option<&std::path::Path>,
+    deck_rev: Option<u64>,
+    freeze_cache: bool,
+) -> gpui::Div {
     let bg_color = match &slide.background {
         Fill::Solid { color } => tokens::parse_hex(color),
         Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
@@ -272,6 +292,8 @@ pub fn render_slide_thumbnail(
         thumb_w,
         thumb_h,
         project_root,
+        deck_rev,
+        freeze_cache,
     ) {
         return div()
             .w(px(thumb_w))
@@ -315,7 +337,7 @@ pub fn render_present_stage(
             let y = el.y * scale;
             let w = el.w * scale;
             let h = el.h * scale;
-            let content = render_element_visual(el, scale, w, h, false, &ws.handle);
+            let content = render_element_visual(el, scale, w, h, false, false, &ws.handle);
             div()
                 .absolute()
                 .left(px(x))
@@ -353,6 +375,7 @@ fn render_element_visual(
     w: f32,
     h: f32,
     inline_editing: bool,
+    freeze_resize: bool,
     handle: &deisgnr_core::ProjectHandle,
 ) -> gpui::Div {
     match &el.kind {
@@ -412,9 +435,13 @@ fn render_element_visual(
             ) || matches!(fill, Fill::LinearGradient { .. })
                 || el.rotation.abs() > 0.01;
             if needs_svg {
-                if let Some(rendered) =
-                    element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
-                {
+                if let Some(rendered) = element_cache::rasterized_element_image(
+                    el,
+                    w,
+                    h,
+                    Some(&handle.root),
+                    freeze_resize,
+                ) {
                     return div()
                         .w(px(w))
                         .h(px(h))
@@ -509,9 +536,13 @@ fn render_element_visual(
 
             // Empty frames show Canva-style sky/cloud/hills art; complex masks use SVG rasterized clipping
             if resolved_path.is_none() || !is_simple_mask {
-                if let Some(rendered) =
-                    element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
-                {
+                if let Some(rendered) = element_cache::rasterized_element_image(
+                    el,
+                    w,
+                    h,
+                    Some(&handle.root),
+                    freeze_resize,
+                ) {
                     return div()
                         .w(px(w))
                         .h(px(h))
@@ -569,11 +600,13 @@ fn render_element_visual(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_element(
     el: &Element,
     scale: f32,
     selected: bool,
     hovered: bool,
+    is_resizing: bool,
     inline_editing: bool,
     handle: &deisgnr_core::ProjectHandle,
     cx: &mut Context<DeisgnrWorkspace>,
@@ -589,7 +622,7 @@ fn render_element(
     let orig_h = el.h;
     let is_text = matches!(el.kind, ElementKind::Text { .. });
 
-    let content = render_element_visual(el, scale, w, h, inline_editing, handle);
+    let content = render_element_visual(el, scale, w, h, inline_editing, is_resizing, handle);
 
     let id_for_down = id_str.clone();
     let id_for_hover = id_str.clone();

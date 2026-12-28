@@ -30,6 +30,16 @@ fn slide_thumb_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn last_slide_thumb_by_id() -> &'static Mutex<HashMap<String, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<RenderImage>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn last_element_by_id() -> &'static Mutex<HashMap<String, Arc<RenderImage>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<RenderImage>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn background_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
     static CACHE: OnceLock<Mutex<HashMap<u64, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -77,6 +87,10 @@ pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<
 }
 
 /// Returns a cached pixel-accurate 2× Retina thumbnail `RenderImage` of `slide` rendered via `render_slide_svg`.
+/// - When `freeze_cache` is true (active drag/resize), returns the last cached thumbnail for `slide.id` in O(1)
+///   with zero serialization or rasterization so dragging stays 120fps.
+/// - When `deck_rev` is `Some(rev)`, uses `(slide.id, rev, pw, ph)` as the cache key instead of JSON serialization.
+#[allow(clippy::too_many_arguments)]
 pub fn slide_thumbnail_image(
     slide: &Slide,
     deck_w: f32,
@@ -84,11 +98,22 @@ pub fn slide_thumbnail_image(
     thumb_w: f32,
     thumb_h: f32,
     project_root: Option<&Path>,
+    deck_rev: Option<u64>,
+    freeze_cache: bool,
 ) -> Option<Arc<RenderImage>> {
+    if freeze_cache {
+        if let Ok(guard) = last_slide_thumb_by_id().lock() {
+            if let Some(img) = guard.get(&slide.id) {
+                return Some(Arc::clone(img));
+            }
+        }
+    }
+
     let pw = ((thumb_w * 2.0).round() as u32).clamp(48, 640);
     let ph = ((thumb_h * 2.0).round() as u32).clamp(48, 640);
 
     let mut hasher = DefaultHasher::new();
+    slide.id.hash(&mut hasher);
     deck_w.to_bits().hash(&mut hasher);
     deck_h.to_bits().hash(&mut hasher);
     pw.hash(&mut hasher);
@@ -96,7 +121,9 @@ pub fn slide_thumbnail_image(
     if let Some(root) = project_root {
         root.hash(&mut hasher);
     }
-    if let Ok(json) = serde_json::to_string(slide) {
+    if let Some(rev) = deck_rev {
+        rev.hash(&mut hasher);
+    } else if let Ok(json) = serde_json::to_string(slide) {
         json.hash(&mut hasher);
     }
     let key = hasher.finish();
@@ -119,6 +146,12 @@ pub fn slide_thumbnail_image(
             guard.clear();
         }
         guard.insert(key, Arc::clone(&image));
+    }
+    if let Ok(mut guard) = last_slide_thumb_by_id().lock() {
+        if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(slide.id.clone(), Arc::clone(&image));
     }
     Some(image)
 }
@@ -189,12 +222,21 @@ pub fn local_svg_image(path: &Path, display_w: f32, display_h: f32) -> Option<Ar
 }
 
 /// Returns a cached synchronous `RenderImage` for any complex `Shape` or `ImageFrame` on the live canvas.
+/// When `freeze_resize` is true, stretches the last cached texture for `el.id` in O(1) until mouse-up.
 pub fn rasterized_element_image(
     el: &Element,
     display_w: f32,
     display_h: f32,
     project_root: Option<&Path>,
+    freeze_resize: bool,
 ) -> Option<Arc<RenderImage>> {
+    if freeze_resize {
+        if let Ok(guard) = last_element_by_id().lock() {
+            if let Some(img) = guard.get(&el.id) {
+                return Some(Arc::clone(img));
+            }
+        }
+    }
     // Scale uniformly to <= 1024px on the longest edge so aspect ratio is preserved exactly
     let dw = display_w.max(1.0);
     let dh = display_h.max(1.0);
@@ -264,6 +306,12 @@ pub fn rasterized_element_image(
         }
         guard.insert(key, Arc::clone(&image));
     }
+    if let Ok(mut guard) = last_element_by_id().lock() {
+        if guard.len() >= MAX_ELEMENT_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(el.id.clone(), Arc::clone(&image));
+    }
     Some(image)
 }
 
@@ -298,7 +346,7 @@ pub fn prewarm_slide(
                 ) || matches!(fill, Fill::LinearGradient { .. })
                     || el.rotation.abs() > 0.01;
                 if needs_svg {
-                    let _ = rasterized_element_image(el, w, h, Some(project_root));
+                    let _ = rasterized_element_image(el, w, h, Some(project_root), false);
                 }
             }
             ElementKind::ImageFrame { mask, src, .. } => {
@@ -321,7 +369,7 @@ pub fn prewarm_slide(
                 });
                 let exists = resolved.as_ref().is_some_and(|p| p.exists());
                 if !exists || !is_simple_mask {
-                    let _ = rasterized_element_image(el, w, h, Some(project_root));
+                    let _ = rasterized_element_image(el, w, h, Some(project_root), false);
                 } else if let Some(p) = resolved {
                     if p.extension()
                         .and_then(|e| e.to_str())
