@@ -608,6 +608,7 @@ fn render_active_dropdown(
                     div()
                         .id(SharedString::from(format!("dd-mask-{}", m.label())))
                         .h(px(30.0))
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .rounded(geo::radius_row())
                         .bg(if active {

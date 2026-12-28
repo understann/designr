@@ -287,6 +287,8 @@ fn render_tool_drawer(
             div()
                 .id("tool-drawer-scroll")
                 .flex_1()
+                .min_h_0()
+                .w_full()
                 .overflow_y_scroll()
                 .child(body),
         )
@@ -772,6 +774,7 @@ fn render_elements_drawer(
                     .child(
                         div()
                             .id("el-recent-strip")
+                            .w_full()
                             .flex()
                             .flex_row()
                             .gap(px(6.0))
@@ -802,6 +805,7 @@ fn render_elements_drawer(
                 .child(
                     div()
                         .id("el-home-shapes-strip")
+                        .w_full()
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
@@ -825,6 +829,7 @@ fn render_elements_drawer(
                 .child(
                     div()
                         .id("el-home-frames-strip")
+                        .w_full()
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
@@ -984,6 +989,7 @@ fn render_elements_drawer(
                     .child(
                         div()
                             .id("shp-rec-row")
+                            .w_full()
                             .flex()
                             .flex_row()
                             .gap(px(6.0))
@@ -1019,6 +1025,7 @@ fn render_elements_drawer(
                     .child(
                         div()
                             .id(strip_id)
+                            .w_full()
                             .flex()
                             .flex_row()
                             .gap(px(6.0))
@@ -1054,6 +1061,7 @@ fn render_elements_drawer(
                     .child(
                         div()
                             .id(strip_id)
+                            .w_full()
                             .flex()
                             .flex_row()
                             .gap(px(6.0))
@@ -1348,6 +1356,7 @@ fn render_layers_tab_body(
                     .as_deref()
                     .map(|s| ws.handle.resolve_asset_path(s))
                     .filter(|p| p.exists());
+                let has_resolved = resolved.is_some();
                 let thumb = element_cache::frame_thumbnail(*mask);
                 div()
                     .w(px(30.0))
@@ -1363,7 +1372,7 @@ fn render_layers_tab_body(
                     .when_some(resolved, |d, p| {
                         d.child(img(p).size_full().object_fit(ObjectFit::Cover))
                     })
-                    .when(src.is_none(), |d| {
+                    .when(!has_resolved, |d| {
                         d.when_some(thumb, |d2, t| {
                             d2.child(img(t).size_full().object_fit(ObjectFit::Contain))
                         })
