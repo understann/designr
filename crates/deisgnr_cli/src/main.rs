@@ -1,3 +1,5 @@
+mod mcp;
+
 use anyhow::{Result, bail};
 use deisgnr_core::{
     ElementKind, ProjectHandle, export_deck_pdf, export_deck_pngs, list_local_images,
@@ -90,6 +92,14 @@ fn main() -> Result<()> {
                 bail!("Specify --pdf <out.pdf> and/or --png <out_dir>");
             }
         }
+        "open" => {
+            let dir = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("."));
+            let msg = mcp::open_project_in_designr(&dir)?;
+            println!("{msg}");
+        }
+        "mcp" => {
+            mcp::run_mcp_stdio()?;
+        }
         _ => print_usage(),
     }
     Ok(())
@@ -100,4 +110,6 @@ fn print_usage() {
     println!("  designr-cli inspect <project_dir>");
     println!("  designr-cli validate <project_dir>");
     println!("  designr-cli export <project_dir> [--pdf out.pdf] [--png out_dir]");
+    println!("  designr-cli open <project_dir>");
+    println!("  designr-cli mcp");
 }

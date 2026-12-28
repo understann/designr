@@ -129,11 +129,18 @@ impl Icon {
     ];
 }
 
-/// Embedded SVG asset source registered on the GPUI application.
+/// Embedded app logo served via `DesignrAssets` (works in both dev and packaged `.app` bundles).
+pub const APP_LOGO_ASSET_PATH: &str = "logo.png";
+pub const APP_LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
+
+/// Embedded SVG & PNG asset source registered on the GPUI application.
 pub struct DesignrAssets;
 
 impl AssetSource for DesignrAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_LOGO_ASSET_PATH {
+            return Ok(Some(Cow::Borrowed(APP_LOGO_BYTES)));
+        }
         for &kind in Icon::ALL {
             if kind.path() == path {
                 return Ok(Some(Cow::Borrowed(kind.svg_source().as_bytes())));
@@ -143,11 +150,14 @@ impl AssetSource for DesignrAssets {
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let out = Icon::ALL
+        let mut out: Vec<SharedString> = Icon::ALL
             .iter()
             .filter(|k| k.path().starts_with(path))
             .map(|k| SharedString::from(k.path()))
             .collect();
+        if APP_LOGO_ASSET_PATH.starts_with(path) {
+            out.push(SharedString::from(APP_LOGO_ASSET_PATH));
+        }
         Ok(out)
     }
 }
@@ -155,4 +165,20 @@ impl AssetSource for DesignrAssets {
 /// Render a crisp monochrome SVG icon at `size_px` tinted with `color`.
 pub fn icon(kind: Icon, size_px: f32, color: Hsla) -> Svg {
     svg().path(kind.path()).size(px(size_px)).text_color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_logo_asset_loads_png() {
+        let bytes = DesignrAssets
+            .load(APP_LOGO_ASSET_PATH)
+            .expect("load logo")
+            .expect("logo asset present");
+        // PNG magic header
+        assert!(bytes.len() > 8);
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
 }

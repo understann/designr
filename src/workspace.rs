@@ -259,6 +259,10 @@ pub struct DeisgnrWorkspace {
     // Live file watcher & notifications
     _watcher: Option<RecommendedWatcher>,
     dirty_from_disk: Arc<AtomicBool>,
+    last_disk_poll: Instant,
+    last_disk_fingerprint: Option<(PathBuf, u64, std::time::SystemTime)>,
+    last_assets_mtime: Option<std::time::SystemTime>,
+    reload_retry_until: Option<Instant>,
     pub toast: Option<(String, Instant)>,
 }
 
@@ -295,6 +299,8 @@ impl DeisgnrWorkspace {
 
         let dirty_from_disk = Arc::new(AtomicBool::new(false));
         let watcher = start_file_watcher(&handle.root, Arc::clone(&dirty_from_disk));
+        let last_disk_fingerprint = handle.disk_fingerprint();
+        let last_assets_mtime = handle.assets_mtime();
 
         let focus_handle = cx.focus_handle();
 
@@ -370,6 +376,10 @@ impl DeisgnrWorkspace {
             activity: Vec::new(),
             _watcher: watcher,
             dirty_from_disk,
+            last_disk_poll: Instant::now(),
+            last_disk_fingerprint,
+            last_assets_mtime,
+            reload_retry_until: None,
             toast: None,
         };
 
@@ -388,35 +398,91 @@ impl DeisgnrWorkspace {
                         let now = Instant::now();
                         let mut changed = false;
 
-                        if ws.dirty_from_disk.swap(false, Ordering::SeqCst) {
-                            if let Ok(Some(reloaded)) = ws.handle.reload_if_externally_changed() {
-                                ws.deck = reloaded;
-                                if ws.active_slide >= ws.deck.slides.len() {
-                                    ws.active_slide = ws.deck.slides.len().saturating_sub(1);
+                        // Lightweight periodic mtime/size safety-net poll (500ms) in Editor view
+                        // in case macOS FSEvents drops or coalesces an external write.
+                        if ws.route == AppRoute::Editor
+                            && now.saturating_duration_since(ws.last_disk_poll)
+                                >= Duration::from_millis(500)
+                        {
+                            ws.last_disk_poll = now;
+                            let fp = ws.handle.disk_fingerprint();
+                            if fp != ws.last_disk_fingerprint {
+                                ws.dirty_from_disk.store(true, Ordering::SeqCst);
+                            }
+                            let assets_mt = ws.handle.assets_mtime();
+                            if assets_mt != ws.last_assets_mtime {
+                                ws.last_assets_mtime = assets_mt;
+                                let updated_imgs = list_local_images(&ws.assets_folder);
+                                if updated_imgs != ws.local_images {
+                                    ws.local_images = updated_imgs;
+                                    changed = true;
                                 }
-                                let msg = format!(
-                                    "Updated canvas ({} slides)",
-                                    ws.deck.slides.len()
-                                );
-                                ws.push_toast(msg.clone());
-                                if let Some(last) = ws
-                                    .chat_messages
-                                    .iter_mut()
-                                    .rev()
-                                    .find(|m| m.role == ChatRole::Assistant)
-                                {
-                                    if !last.steps.iter().any(|s| s.label == "Updated canvas") {
-                                        last.steps.push(ToolStep {
-                                            step_index: None,
-                                            label: "Updated canvas".into(),
-                                            detail: None,
-                                            status: StepStatus::Done,
-                                        });
+                            }
+                        }
+
+                        // Retry briefly if an earlier reload hit a mid-write partial JSON error
+                        let retry_due = match ws.reload_retry_until {
+                            Some(deadline) if now <= deadline => true,
+                            Some(_) => {
+                                ws.reload_retry_until = None;
+                                false
+                            }
+                            None => false,
+                        };
+
+                        if ws.dirty_from_disk.swap(false, Ordering::SeqCst) || retry_due {
+                            match ws.handle.reload_if_externally_changed() {
+                                Ok(Some(reloaded)) => {
+                                    ws.reload_retry_until = None;
+                                    ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
+                                    ws.deck = reloaded;
+                                    if ws.active_slide >= ws.deck.slides.len() {
+                                        ws.active_slide = ws.deck.slides.len().saturating_sub(1);
                                     }
+                                    if let Some(sel) = ws.selected_id.as_deref() {
+                                        if ws.active_slide().element_by_id(sel).is_none() {
+                                            ws.selected_id = None;
+                                        }
+                                    }
+                                    let msg = format!(
+                                        "Updated canvas ({} slides)",
+                                        ws.deck.slides.len()
+                                    );
+                                    ws.push_toast(msg);
+                                    if let Some(last) = ws
+                                        .chat_messages
+                                        .iter_mut()
+                                        .rev()
+                                        .find(|m| m.role == ChatRole::Assistant)
+                                    {
+                                        if !last.steps.iter().any(|s| s.label == "Updated canvas") {
+                                            last.steps.push(ToolStep {
+                                                step_index: None,
+                                                label: "Updated canvas".into(),
+                                                detail: None,
+                                                status: StepStatus::Done,
+                                            });
+                                        }
+                                    }
+                                    changed = true;
                                 }
+                                Ok(None) => {
+                                    ws.reload_retry_until = None;
+                                    ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
+                                }
+                                Err(_) => {
+                                    // External agent may still be mid-write; retry on upcoming ticks
+                                    ws.reload_retry_until.get_or_insert_with(|| {
+                                        now + Duration::from_secs(2)
+                                    });
+                                }
+                            }
+                            ws.last_assets_mtime = ws.handle.assets_mtime();
+                            let updated_imgs = list_local_images(&ws.assets_folder);
+                            if updated_imgs != ws.local_images {
+                                ws.local_images = updated_imgs;
                                 changed = true;
                             }
-                            ws.local_images = list_local_images(&ws.assets_folder);
                         }
 
                         // Drain structured streaming ChatEvents from active headless turn
@@ -630,6 +696,7 @@ impl DeisgnrWorkspace {
 
     pub fn record_and_save(&mut self) {
         let _ = self.handle.save(&self.deck);
+        self.last_disk_fingerprint = self.handle.disk_fingerprint();
     }
 
     pub fn mutate_deck<F: FnOnce(&mut Self)>(&mut self, f: F) {
@@ -878,6 +945,11 @@ impl DeisgnrWorkspace {
             self.skills = discover_skills(&self.handle.root);
             self.assets_folder = self.handle.assets_dir();
             self.local_images = list_local_images(&self.assets_folder);
+            self.dirty_from_disk.store(false, Ordering::SeqCst);
+            self.reload_retry_until = None;
+            self.last_disk_fingerprint = self.handle.disk_fingerprint();
+            self.last_assets_mtime = self.handle.assets_mtime();
+            self.last_disk_poll = Instant::now();
             self._watcher = start_file_watcher(&self.handle.root, Arc::clone(&self.dirty_from_disk));
             self.recents.record_project(&self.handle.root, &self.deck);
             let _ = self.recents.save();
@@ -1120,6 +1192,11 @@ impl DeisgnrWorkspace {
                             ws.skills = discover_skills(&ws.handle.root);
                             ws.assets_folder = ws.handle.assets_dir();
                             ws.local_images = list_local_images(&ws.assets_folder);
+                            ws.dirty_from_disk.store(false, Ordering::SeqCst);
+                            ws.reload_retry_until = None;
+                            ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
+                            ws.last_assets_mtime = ws.handle.assets_mtime();
+                            ws.last_disk_poll = Instant::now();
                             ws._watcher =
                                 start_file_watcher(&ws.handle.root, Arc::clone(&ws.dirty_from_disk));
                             ws.recents.record_project(&ws.handle.root, &ws.deck);
@@ -2560,12 +2637,13 @@ fn start_file_watcher(
     root: &PathBuf,
     dirty_flag: Arc<AtomicBool>,
 ) -> Option<RecommendedWatcher> {
+    let watch_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
         if res.is_ok() {
             dirty_flag.store(true, Ordering::SeqCst);
         }
     })
     .ok()?;
-    let _ = watcher.watch(root, RecursiveMode::Recursive);
+    let _ = watcher.watch(&watch_root, RecursiveMode::Recursive);
     Some(watcher)
 }
