@@ -139,9 +139,13 @@ pub fn rasterized_element_image(
     display_h: f32,
     project_root: Option<&Path>,
 ) -> Option<Arc<Image>> {
-    // Quantize pixel size to 16px steps so smooth resizing doesn't thrash rasterization
-    let qw = (((display_w * 2.0).round() as u32).clamp(32, 1024) + 15) / 16 * 16;
-    let qh = (((display_h * 2.0).round() as u32).clamp(32, 1024) + 15) / 16 * 16;
+    // Scale uniformly to <= 1024px on the longest edge so aspect ratio is preserved exactly
+    let dw = display_w.max(1.0);
+    let dh = display_h.max(1.0);
+    let max_px = 1024.0_f32;
+    let pixel_scale = (2.0_f32).min(max_px / dw.max(dh));
+    let qw = ((dw * pixel_scale).round() as u32).clamp(16, 1024);
+    let qh = ((dh * pixel_scale).round() as u32).clamp(16, 1024);
 
     let mut hasher = DefaultHasher::new();
     el.id.hash(&mut hasher);

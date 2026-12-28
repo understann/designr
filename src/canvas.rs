@@ -356,8 +356,10 @@ fn render_element_visual(
                     element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
                 {
                     return div()
-                        .size_full()
-                        .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+                        .w(px(w))
+                        .h(px(h))
+                        .overflow_hidden()
+                        .child(img(rendered).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill));
                 }
             }
             let bg = match fill {
@@ -451,8 +453,10 @@ fn render_element_visual(
                     element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
                 {
                     return div()
-                        .size_full()
-                        .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+                        .w(px(w))
+                        .h(px(h))
+                        .overflow_hidden()
+                        .child(img(rendered).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill));
                 }
             }
 
