@@ -111,6 +111,10 @@ impl Palette {
     pub fn selection_fill() -> Hsla {
         alpha(hex(0x3a85f7), 0.14)
     }
+    /// Vibrant warm orange accent for canvas hover/selection outlines, resize handles & snap guides.
+    pub fn selection_orange() -> Hsla {
+        hex(0xff6b1a)
+    }
     pub fn destructive() -> Hsla {
         pick(0xe7000b, 0xff6467)
     }

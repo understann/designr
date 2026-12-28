@@ -252,6 +252,16 @@ pub enum InputFocus {
     CreateHeight,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResizeHandle {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug)]
 pub enum DragMode {
     Move {
@@ -259,10 +269,14 @@ pub enum DragMode {
         start_mouse: Point<Pixels>,
         orig_x: f32,
         orig_y: f32,
+        moved: bool,
     },
     Resize {
         element_id: String,
+        handle: ResizeHandle,
         start_mouse: Point<Pixels>,
+        orig_x: f32,
+        orig_y: f32,
         orig_w: f32,
         orig_h: f32,
     },
@@ -305,6 +319,7 @@ pub struct DeisgnrWorkspace {
     pub history: History,
     pub active_slide: usize,
     pub selected_id: Option<String>,
+    pub hovered_id: Option<String>,
     pub presenting: bool,
     pub zoom: f32,
     pub stage_scale: f32,
@@ -438,6 +453,7 @@ impl DeisgnrWorkspace {
             history: History::new(),
             active_slide: 0,
             selected_id: None,
+            hovered_id: None,
             presenting: false,
             zoom: 1.0,
             stage_scale: 0.44,

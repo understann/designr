@@ -1,11 +1,13 @@
 use crate::design::{Palette, shadow, tokens};
 use crate::element_cache;
-use crate::workspace::{DeisgnrWorkspace, DragMode, DraggedLocalImage, InputFocus, is_supported_image};
+use crate::workspace::{
+    DeisgnrWorkspace, DragMode, DraggedLocalImage, InputFocus, ResizeHandle, is_supported_image,
+};
 use deisgnr_core::{Element, ElementKind, Fill, FrameMask, ImageFit, ShapeKind, TextAlign};
 use gpui::{
     Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, SharedString, Styled, StyledImage, div,
-    img, px, prelude::FluentBuilder,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, px, prelude::FluentBuilder,
 };
 
 pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -> impl IntoElement {
@@ -25,6 +27,7 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         .flatten();
 
     let selected_id = ws.selected_id.clone();
+    let hovered_id = ws.hovered_id.clone();
     let inline_editing = ws.input_focus == InputFocus::InlineText;
 
     let elements: Vec<_> = slide
@@ -33,10 +36,12 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         .filter(|e| e.visible)
         .map(|el| {
             let is_selected = selected_id.as_deref() == Some(el.id.as_str());
+            let is_hovered = hovered_id.as_deref() == Some(el.id.as_str());
             render_element(
                 el,
                 scale,
                 is_selected,
+                is_hovered,
                 is_selected && inline_editing,
                 &ws.handle,
                 cx,
@@ -51,7 +56,7 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
             .top(px(0.0))
             .w(px(1.0))
             .h(px(stage_h))
-            .bg(Palette::selection_blue())
+            .bg(Palette::selection_orange())
     });
 
     let snap_y_line = ws.snap_y.map(|sy| {
@@ -61,7 +66,7 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
             .top(px(sy * scale))
             .w(px(stage_w))
             .h(px(1.0))
-            .bg(Palette::selection_blue())
+            .bg(Palette::selection_orange())
     });
 
     div()
@@ -95,9 +100,23 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
                     start_mouse,
                     orig_x,
                     orig_y,
+                    moved,
                 } => {
-                    let dx = f32::from(ev.position.x - start_mouse.x) * inv;
-                    let dy = f32::from(ev.position.y - start_mouse.y) * inv;
+                    let raw_dx = f32::from(ev.position.x - start_mouse.x);
+                    let raw_dy = f32::from(ev.position.y - start_mouse.y);
+                    // Require a 4px drag threshold so normal clicks never jitter or shift elements
+                    if !moved {
+                        if raw_dx.hypot(raw_dy) < 4.0 {
+                            return;
+                        }
+                        ws.history.push(ws.deck.clone());
+                        if let Some(DragMode::Move { moved: m, .. }) = &mut ws.drag {
+                            *m = true;
+                        }
+                    }
+
+                    let dx = raw_dx * inv;
+                    let dy = raw_dy * inv;
                     let mut nx = orig_x + dx;
                     let mut ny = orig_y + dy;
                     let mut snap_x = None;
@@ -124,15 +143,50 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
                 }
                 DragMode::Resize {
                     element_id,
+                    handle,
                     start_mouse,
+                    orig_x,
+                    orig_y,
                     orig_w,
                     orig_h,
                 } => {
                     let dx = f32::from(ev.position.x - start_mouse.x) * inv;
                     let dy = f32::from(ev.position.y - start_mouse.y) * inv;
                     if let Some(el) = ws.active_slide_mut().element_by_id_mut(&element_id) {
-                        el.w = (orig_w + dx).max(48.0).round();
-                        el.h = (orig_h + dy).max(32.0).round();
+                        match handle {
+                            ResizeHandle::BottomRight => {
+                                el.w = (orig_w + dx).max(36.0).round();
+                                el.h = (orig_h + dy).max(24.0).round();
+                            }
+                            ResizeHandle::BottomLeft => {
+                                let nw = (orig_w - dx).max(36.0).round();
+                                el.x = (orig_x + (orig_w - nw)).round();
+                                el.w = nw;
+                                el.h = (orig_h + dy).max(24.0).round();
+                            }
+                            ResizeHandle::TopRight => {
+                                el.w = (orig_w + dx).max(36.0).round();
+                                let nh = (orig_h - dy).max(24.0).round();
+                                el.y = (orig_y + (orig_h - nh)).round();
+                                el.h = nh;
+                            }
+                            ResizeHandle::TopLeft => {
+                                let nw = (orig_w - dx).max(36.0).round();
+                                let nh = (orig_h - dy).max(24.0).round();
+                                el.x = (orig_x + (orig_w - nw)).round();
+                                el.y = (orig_y + (orig_h - nh)).round();
+                                el.w = nw;
+                                el.h = nh;
+                            }
+                            ResizeHandle::Right => {
+                                el.w = (orig_w + dx).max(36.0).round();
+                            }
+                            ResizeHandle::Left => {
+                                let nw = (orig_w - dx).max(36.0).round();
+                                el.x = (orig_x + (orig_w - nw)).round();
+                                el.w = nw;
+                            }
+                        }
                     }
                     cx.notify();
                 }
@@ -141,10 +195,16 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|ws, _: &MouseUpEvent, _, cx| {
-                if ws.drag.take().is_some() {
+                if let Some(drag) = ws.drag.take() {
                     ws.snap_x = None;
                     ws.snap_y = None;
-                    ws.record_and_save();
+                    let did_mutate = match drag {
+                        DragMode::Move { moved, .. } => moved,
+                        DragMode::Resize { .. } => true,
+                    };
+                    if did_mutate {
+                        ws.record_and_save();
+                    }
                     cx.notify();
                 }
             }),
@@ -513,6 +573,7 @@ fn render_element(
     el: &Element,
     scale: f32,
     selected: bool,
+    hovered: bool,
     inline_editing: bool,
     handle: &deisgnr_core::ProjectHandle,
     cx: &mut Context<DeisgnrWorkspace>,
@@ -531,10 +592,115 @@ fn render_element(
     let content = render_element_visual(el, scale, w, h, inline_editing, handle);
 
     let id_for_down = id_str.clone();
-    let id_for_resize = id_str.clone();
+    let id_for_hover = id_str.clone();
     let is_image_frame = matches!(el.kind, ElementKind::ImageFrame { .. });
     let id_for_drop_in = id_str.clone();
     let id_for_drop_ext = id_str.clone();
+
+    let accent = Palette::selection_orange();
+    let outline_color = if inline_editing {
+        Palette::success()
+    } else {
+        accent
+    };
+
+    let make_corner = |tag: &'static str,
+                       rh: ResizeHandle,
+                       cx: &mut Context<DeisgnrWorkspace>|
+     -> gpui::Stateful<gpui::Div> {
+        let id_c = id_str.clone();
+        let mut h_div = div()
+            .id(SharedString::from(format!("rsz-{tag}-{id_c}")))
+            .absolute()
+            .w(px(10.0))
+            .h(px(10.0))
+            .rounded(px(5.0))
+            .bg(tokens::parse_hex("#FFFFFF"))
+            .border(px(1.5))
+            .border_color(accent)
+            .shadow(shadow::xs());
+        h_div = match rh {
+            ResizeHandle::TopLeft => h_div.left(px(-5.0)).top(px(-5.0)).cursor_nwse_resize(),
+            ResizeHandle::TopRight => h_div.right(px(-5.0)).top(px(-5.0)).cursor_nesw_resize(),
+            ResizeHandle::BottomLeft => h_div.left(px(-5.0)).bottom(px(-5.0)).cursor_nesw_resize(),
+            ResizeHandle::BottomRight => h_div.right(px(-5.0)).bottom(px(-5.0)).cursor_nwse_resize(),
+            _ => h_div,
+        };
+        h_div.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                ws.history.push(ws.deck.clone());
+                ws.drag = Some(DragMode::Resize {
+                    element_id: id_c.clone(),
+                    handle: rh,
+                    start_mouse: ev.position,
+                    orig_x,
+                    orig_y,
+                    orig_w,
+                    orig_h,
+                });
+                cx.notify();
+            }),
+        )
+    };
+
+    let make_side = |tag: &'static str,
+                     rh: ResizeHandle,
+                     cx: &mut Context<DeisgnrWorkspace>|
+     -> gpui::Stateful<gpui::Div> {
+        let id_c = id_str.clone();
+        let pill_h = (h * 0.45).clamp(12.0, 20.0);
+        let top_offset = (h - pill_h) * 0.5;
+        let mut s_div = div()
+            .id(SharedString::from(format!("rsz-{tag}-{id_c}")))
+            .absolute()
+            .top(px(top_offset))
+            .w(px(6.0))
+            .h(px(pill_h))
+            .rounded(px(3.0))
+            .bg(tokens::parse_hex("#FFFFFF"))
+            .border(px(1.5))
+            .border_color(accent)
+            .shadow(shadow::xs())
+            .cursor_ew_resize();
+        s_div = match rh {
+            ResizeHandle::Left => s_div.left(px(-3.0)),
+            ResizeHandle::Right => s_div.right(px(-3.0)),
+            _ => s_div,
+        };
+        s_div.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                ws.history.push(ws.deck.clone());
+                ws.drag = Some(DragMode::Resize {
+                    element_id: id_c.clone(),
+                    handle: rh,
+                    start_mouse: ev.position,
+                    orig_x,
+                    orig_y,
+                    orig_w,
+                    orig_h,
+                });
+                cx.notify();
+            }),
+        )
+    };
+
+    let show_handles = selected && !inline_editing;
+    let handles: Vec<gpui::AnyElement> = if show_handles {
+        vec![
+            make_corner("tl", ResizeHandle::TopLeft, cx).into_any_element(),
+            make_corner("tr", ResizeHandle::TopRight, cx).into_any_element(),
+            make_corner("bl", ResizeHandle::BottomLeft, cx).into_any_element(),
+            make_corner("br", ResizeHandle::BottomRight, cx).into_any_element(),
+            make_side("l", ResizeHandle::Left, cx).into_any_element(),
+            make_side("r", ResizeHandle::Right, cx).into_any_element(),
+        ]
+    } else {
+        Vec::new()
+    };
 
     div()
         .id(SharedString::from(format!("el-{}", el.id)))
@@ -544,13 +710,28 @@ fn render_element(
         .w(px(w))
         .h(px(h))
         .opacity(el.opacity.clamp(0.0, 1.0))
-        .cursor_grab()
+        .cursor(if inline_editing {
+            gpui::CursorStyle::IBeam
+        } else {
+            gpui::CursorStyle::OpenHand
+        })
+        .on_hover(cx.listener(move |ws, is_over: &bool, _, cx| {
+            if *is_over {
+                if ws.hovered_id.as_deref() != Some(id_for_hover.as_str()) {
+                    ws.hovered_id = Some(id_for_hover.clone());
+                    cx.notify();
+                }
+            } else if ws.hovered_id.as_deref() == Some(id_for_hover.as_str()) {
+                ws.hovered_id = None;
+                cx.notify();
+            }
+        }))
         .when(is_image_frame, |d| {
             d.drag_over::<DraggedLocalImage>(|s, _, _, _| {
-                s.border_2().border_color(Palette::selection_blue())
+                s.border_2().border_color(Palette::selection_orange())
             })
             .drag_over::<ExternalPaths>(|s, _, _, _| {
-                s.border_2().border_color(Palette::selection_blue())
+                s.border_2().border_color(Palette::selection_orange())
             })
             .on_drop(cx.listener(move |ws, dragged: &DraggedLocalImage, _, cx| {
                 cx.stop_propagation();
@@ -576,54 +757,29 @@ fn render_element(
                     ws.drag = None;
                 } else {
                     ws.input_focus = InputFocus::Canvas;
-                    ws.history.push(ws.deck.clone());
                     ws.drag = Some(DragMode::Move {
                         element_id: id_for_down.clone(),
                         start_mouse: ev.position,
                         orig_x,
                         orig_y,
+                        moved: false,
                     });
                 }
                 cx.notify();
             }),
         )
         .child(content)
-        // Selection bounding box & bottom-right resize handle
-        .when(selected, |d| {
-            d.border_2()
-                .border_color(if inline_editing {
-                    Palette::success()
-                } else {
-                    Palette::selection_blue()
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("resize-br-{id_for_resize}")))
-                        .absolute()
-                        .right(px(-6.0))
-                        .bottom(px(-6.0))
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(Palette::popover())
-                        .border_2()
-                        .border_color(Palette::selection_blue())
-                        .cursor_nwse_resize()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                ws.history.push(ws.deck.clone());
-                                ws.drag = Some(DragMode::Resize {
-                                    element_id: id_for_resize.clone(),
-                                    start_mouse: ev.position,
-                                    orig_w,
-                                    orig_h,
-                                });
-                                cx.notify();
-                            }),
-                        ),
-                )
+        // Zero-shift absolute outline overlay (hover & selected states never affect content layout)
+        .when(hovered || selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset(px(-1.5))
+                    .border(px(1.5))
+                    .border_color(outline_color),
+            )
         })
+        // Canva-style 4 corner circles + 2 side pill handles when selected
+        .children(handles)
         .into_any_element()
 }
