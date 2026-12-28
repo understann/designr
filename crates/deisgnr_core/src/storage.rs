@@ -84,6 +84,20 @@ impl ProjectHandle {
         Ok(())
     }
 
+    /// Lightweight stat fingerprint of the active deck file (`deck.designr.json` or legacy `deck.deisgnr.json`)
+    /// used as a fallback poll alongside FSEvents.
+    pub fn disk_fingerprint(&self) -> Option<(PathBuf, u64, std::time::SystemTime)> {
+        let path = self.deck_path();
+        let meta = fs::metadata(&path).ok()?;
+        let modified = meta.modified().ok()?;
+        Some((path, meta.len(), modified))
+    }
+
+    /// Lightweight stat timestamp of the `assets/` folder for detecting externally added/removed images.
+    pub fn assets_mtime(&self) -> Option<std::time::SystemTime> {
+        fs::metadata(self.assets_dir()).ok()?.modified().ok()
+    }
+
     /// Returns `Ok(Some(deck))` only if the on-disk file changed externally (hash differs from last save/load).
     pub fn reload_if_externally_changed(&mut self) -> Result<Option<Deck>> {
         let path = self.deck_path();
@@ -196,4 +210,107 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher.finalize().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Slide;
+    use uuid::Uuid;
+
+    fn temp_project_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("designr-storage-{label}-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn external_edit_reloads_deck_and_ignores_self_save() {
+        let dir = temp_project_dir("reload");
+        let (mut handle, mut deck) = ProjectHandle::open_or_create(&dir).expect("create project");
+
+        // Self-save should not report an external change
+        deck.title = "Self Saved".into();
+        handle.save(&deck).expect("save");
+        assert!(handle.reload_if_externally_changed().expect("check").is_none());
+
+        let orig_slides = deck.slides.len();
+
+        // External write to deck.designr.json should reload
+        let mut external_deck = deck.clone();
+        external_deck.title = "Edited by External AI".into();
+        external_deck.slides.push(Slide::blank("Slide 2"));
+        fs::write(
+            dir.join(DECK_FILENAME),
+            serde_json::to_vec_pretty(&external_deck).expect("serialize"),
+        )
+        .expect("external write");
+
+        let reloaded = handle
+            .reload_if_externally_changed()
+            .expect("reload")
+            .expect("external change detected");
+        assert_eq!(reloaded.title, "Edited by External AI");
+        assert_eq!(reloaded.slides.len(), orig_slides + 1);
+
+        // Subsequent check without changes returns None
+        assert!(handle.reload_if_externally_changed().expect("recheck").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_filename_external_edit_reloads() {
+        let dir = temp_project_dir("legacy");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let initial = Deck::new("Legacy Initial");
+        fs::write(
+            dir.join(LEGACY_DECK_FILENAME),
+            serde_json::to_vec_pretty(&initial).expect("serialize"),
+        )
+        .expect("write legacy");
+
+        let (mut handle, deck) = ProjectHandle::open_or_create(&dir).expect("open legacy");
+        assert_eq!(deck.title, "Legacy Initial");
+        assert_eq!(handle.deck_path(), dir.join(LEGACY_DECK_FILENAME));
+
+        let updated = Deck::new("Legacy Updated");
+        fs::write(
+            dir.join(LEGACY_DECK_FILENAME),
+            serde_json::to_vec_pretty(&updated).expect("serialize"),
+        )
+        .expect("write legacy update");
+
+        let reloaded = handle
+            .reload_if_externally_changed()
+            .expect("reload legacy")
+            .expect("legacy change detected");
+        assert_eq!(reloaded.title, "Legacy Updated");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_write_error_recovers_on_subsequent_valid_write() {
+        let dir = temp_project_dir("partial");
+        let (mut handle, mut deck) = ProjectHandle::open_or_create(&dir).expect("create");
+
+        // Simulate truncated mid-write JSON
+        fs::write(dir.join(DECK_FILENAME), b"{\"title\": \"Incomplete").expect("partial write");
+        assert!(handle.reload_if_externally_changed().is_err());
+
+        // Complete the write; hash was not overwritten so reload must still succeed
+        deck.title = "Recovered After Partial Write".into();
+        fs::write(
+            dir.join(DECK_FILENAME),
+            serde_json::to_vec_pretty(&deck).expect("serialize"),
+        )
+        .expect("complete write");
+
+        let reloaded = handle
+            .reload_if_externally_changed()
+            .expect("reload after recovery")
+            .expect("change still detected");
+        assert_eq!(reloaded.title, "Recovered After Partial Write");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

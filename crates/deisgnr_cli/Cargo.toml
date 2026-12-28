@@ -10,4 +10,5 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0"
 deisgnr_core = { path = "../deisgnr_core" }
+dirs = "6.0"
 serde_json = "1.0"

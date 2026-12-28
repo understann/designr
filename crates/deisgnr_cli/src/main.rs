@@ -1,3 +1,5 @@
+mod mcp;
+
 use anyhow::{Result, bail};
 use deisgnr_core::{
     ElementKind, ExportQuality, ProjectHandle, export_deck_pdf_with_scale, export_deck_pngs,
@@ -118,6 +120,14 @@ fn main() -> Result<()> {
                 );
             }
         }
+        "open" => {
+            let dir = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("."));
+            let msg = mcp::open_project_in_designr(&dir)?;
+            println!("{msg}");
+        }
+        "mcp" => {
+            mcp::run_mcp_stdio()?;
+        }
         _ => print_usage(),
     }
     Ok(())
@@ -128,4 +138,6 @@ fn print_usage() {
     println!("  designr-cli inspect <project_dir>");
     println!("  designr-cli validate <project_dir>");
     println!("  designr-cli export <project_dir> [--quality low|1080p|4k] [--pdf out.pdf] [--png out_dir]");
+    println!("  designr-cli open <project_dir>");
+    println!("  designr-cli mcp");
 }
