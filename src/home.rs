@@ -8,7 +8,6 @@ use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, div, img, px, prelude::FluentBuilder,
 };
-use std::path::PathBuf;
 
 /// Clean `quiet-md`-inspired Home Page:
 /// - Left white sidebar (`224px`): Logo + `+ New Design` (opens Create Modal), `Open Folder…`, `Home` / `Recents`, bottom `⚙ Settings`
@@ -78,13 +77,10 @@ pub fn render_home_page(
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
-                                    img(PathBuf::from(concat!(
-                                        env!("CARGO_MANIFEST_DIR"),
-                                        "/assets/logo.png"
-                                    )))
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .object_fit(ObjectFit::Contain),
+                                    img(crate::design::APP_LOGO_ASSET_PATH)
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .object_fit(ObjectFit::Contain),
                                 )
                                 .child(
                                     div()
@@ -655,10 +651,12 @@ fn render_create_design_modal(
         .id("create-modal-scrim")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(gpui::rgba(0x00000055))
         .flex()
         .items_center()
         .justify_center()
+        .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|ws, _, _, cx| {
@@ -675,6 +673,7 @@ fn render_create_design_modal(
                 .rounded(px(16.0))
                 .bg(Palette::background())
                 .shadow(shadow::popover())
+                .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_, _, _, cx| cx.stop_propagation()),

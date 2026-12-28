@@ -43,10 +43,12 @@ pub fn render_settings_modal(
         .id("settings-modal-scrim")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(gpui::rgba(0x00000058))
         .flex()
         .items_center()
         .justify_center()
+        .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|ws, _, _, cx| {
@@ -65,6 +67,7 @@ pub fn render_settings_modal(
                 .bg(Palette::background())
                 .shadow(shadow::popover())
                 .overflow_hidden()
+                .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_, _, _, cx| cx.stop_propagation()),

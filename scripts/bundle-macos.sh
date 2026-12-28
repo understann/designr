@@ -54,6 +54,17 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.understann.designr.url</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>designr</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF
