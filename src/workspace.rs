@@ -316,7 +316,7 @@ pub struct DeisgnrWorkspace {
 
     pub handle: ProjectHandle,
     pub deck: Deck,
-    pub deck_rev: u64,
+    pub slide_revs: std::collections::HashMap<String, u64>,
     pub history: History,
     pub active_slide: usize,
     pub selected_id: Option<String>,
@@ -451,7 +451,7 @@ impl DeisgnrWorkspace {
             text_all_selected: false,
             handle,
             deck,
-            deck_rev: 1,
+            slide_revs: std::collections::HashMap::new(),
             history: History::new(),
             active_slide: 0,
             selected_id: None,
@@ -579,7 +579,7 @@ impl DeisgnrWorkspace {
                                     ws.reload_retry_until = None;
                                     ws.last_disk_fingerprint = ws.handle.disk_fingerprint();
                                     ws.deck = reloaded;
-                                    ws.deck_rev = ws.deck_rev.wrapping_add(1);
+                                    ws.bump_all_slide_revs();
                                     if ws.active_slide >= ws.deck.slides.len() {
                                         ws.active_slide = ws.deck.slides.len().saturating_sub(1);
                                     }
@@ -838,8 +838,60 @@ impl DeisgnrWorkspace {
         }
     }
 
+    pub fn slide_rev(&self, slide_id: &str) -> u64 {
+        self.slide_revs.get(slide_id).copied().unwrap_or(0)
+    }
+
+    pub fn bump_active_slide_rev(&mut self) {
+        if let Some(slide) = self.deck.slides.get(self.active_slide) {
+            let entry = self.slide_revs.entry(slide.id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+
+    pub fn bump_all_slide_revs(&mut self) {
+        for slide in &self.deck.slides {
+            let entry = self.slide_revs.entry(slide.id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_slide_thumb_render(
+        &self,
+        key: u64,
+        slide: Slide,
+        deck_w: f32,
+        deck_h: f32,
+        pw: u32,
+        ph: u32,
+        project_root: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::element_cache::render_slide_thumbnail_bg(
+                        key,
+                        slide,
+                        deck_w,
+                        deck_h,
+                        pw,
+                        ph,
+                        project_root,
+                    )
+                })
+                .await;
+            if updated {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
     pub fn record_and_save(&mut self) {
-        self.deck_rev = self.deck_rev.wrapping_add(1);
+        self.bump_active_slide_rev();
         let _ = self.handle.save(&self.deck);
         self.last_disk_fingerprint = self.handle.disk_fingerprint();
     }
@@ -878,6 +930,7 @@ impl DeisgnrWorkspace {
             if self.active_slide >= self.deck.slides.len() {
                 self.active_slide = self.deck.slides.len().saturating_sub(1);
             }
+            self.bump_all_slide_revs();
             self.record_and_save();
             self.push_toast("Undo");
         }
@@ -886,6 +939,7 @@ impl DeisgnrWorkspace {
     pub fn redo(&mut self) {
         if let Some(next) = self.history.redo(self.deck.clone()) {
             self.deck = next;
+            self.bump_all_slide_revs();
             self.record_and_save();
             self.push_toast("Redo");
         }
@@ -1247,8 +1301,9 @@ impl DeisgnrWorkspace {
             self._watcher = start_file_watcher(&self.handle.root, Arc::clone(&self.dirty_from_disk));
             self.recents.record_project(&self.handle.root, &self.deck);
             let _ = self.recents.save();
-            self.recent_cards = build_recent_cards(&self.recents);
+            self.bump_all_slide_revs();
             self.route = AppRoute::Editor;
+            self.prewarm_adjacent_slides(cx);
             if focus_ai {
                 self.ai_slide.set_open(true);
                 self.ai_mode = AiMode::Chat;
@@ -1478,7 +1533,7 @@ impl DeisgnrWorkspace {
                             ws.cancel_active_turn();
                             ws.handle = handle;
                             ws.deck = deck;
-                            ws.deck_rev = ws.deck_rev.wrapping_add(1);
+                            ws.bump_all_slide_revs();
                             ws.active_slide = 0;
                             ws.selected_id = None;
                             ws.history = History::new();

@@ -441,13 +441,17 @@ pub fn render_home_page(
                                                                 } else {
                                                                     (preview_h * aspect, preview_h)
                                                                 };
-                                                                d.child(canvas::render_slide_thumbnail(
+                                                                d.child(canvas::render_slide_thumbnail_async(
+                                                                    ws,
                                                                     slide,
                                                                     card.deck_w,
                                                                     card.deck_h,
                                                                     tw,
                                                                     th,
                                                                     Some(&card.entry.path),
+                                                                    None,
+                                                                    false,
+                                                                    cx,
                                                                 ))
                                                             },
                                                         ),

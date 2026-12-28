@@ -5,9 +5,9 @@ use deisgnr_core::{
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -33,6 +33,22 @@ fn slide_thumb_cache() -> &'static Mutex<HashMap<u64, Arc<RenderImage>>> {
 fn last_slide_thumb_by_id() -> &'static Mutex<HashMap<String, Arc<RenderImage>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<RenderImage>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn in_flight_thumbs() -> &'static Mutex<HashSet<u64>> {
+    static SET: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub enum SlideThumbLookup {
+    Hit(Arc<RenderImage>),
+    Pending {
+        fallback: Option<Arc<RenderImage>>,
+        key: u64,
+        pw: u32,
+        ph: u32,
+        should_spawn: bool,
+    },
 }
 
 fn last_element_by_id() -> &'static Mutex<HashMap<String, Arc<RenderImage>>> {
@@ -86,26 +102,28 @@ pub fn slide_background_image(bg: &Fill, width: f32, height: f32) -> Option<Arc<
     Some(image)
 }
 
-/// Returns a cached pixel-accurate 2× Retina thumbnail `RenderImage` of `slide` rendered via `render_slide_svg`.
-/// - When `freeze_cache` is true (active drag/resize), returns the last cached thumbnail for `slide.id` in O(1)
-///   with zero serialization or rasterization so dragging stays 120fps.
-/// - When `deck_rev` is `Some(rev)`, uses `(slide.id, rev, pw, ph)` as the cache key instead of JSON serialization.
+/// O(1) non-blocking thumbnail lookup for the UI thread.
+/// Never runs `render_slide_svg` or `resvg` on the UI thread; on a cache miss, returns the
+/// last stale thumbnail (if any) and indicates whether the caller should spawn `render_slide_thumbnail_bg`.
 #[allow(clippy::too_many_arguments)]
-pub fn slide_thumbnail_image(
+pub fn lookup_slide_thumbnail(
     slide: &Slide,
     deck_w: f32,
     deck_h: f32,
     thumb_w: f32,
     thumb_h: f32,
     project_root: Option<&Path>,
-    deck_rev: Option<u64>,
+    slide_rev: Option<u64>,
     freeze_cache: bool,
-) -> Option<Arc<RenderImage>> {
+) -> SlideThumbLookup {
+    let stale_fallback = last_slide_thumb_by_id()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&slide.id).cloned());
+
     if freeze_cache {
-        if let Ok(guard) = last_slide_thumb_by_id().lock() {
-            if let Some(img) = guard.get(&slide.id) {
-                return Some(Arc::clone(img));
-            }
+        if let Some(img) = stale_fallback {
+            return SlideThumbLookup::Hit(img);
         }
     }
 
@@ -121,39 +139,77 @@ pub fn slide_thumbnail_image(
     if let Some(root) = project_root {
         root.hash(&mut hasher);
     }
-    if let Some(rev) = deck_rev {
+    if let Some(rev) = slide_rev {
         rev.hash(&mut hasher);
-    } else if let Ok(json) = serde_json::to_string(slide) {
-        json.hash(&mut hasher);
+    } else {
+        // Stable lightweight fingerprint for Home cover cards without JSON serialization
+        slide.elements.len().hash(&mut hasher);
+        format!("{:?}", slide.background).hash(&mut hasher);
     }
     let key = hasher.finish();
 
     if let Ok(guard) = slide_thumb_cache().lock() {
         if let Some(img) = guard.get(&key) {
-            return Some(Arc::clone(img));
+            return SlideThumbLookup::Hit(Arc::clone(img));
         }
     }
 
+    let should_spawn = in_flight_thumbs()
+        .lock()
+        .map(|mut set| set.insert(key))
+        .unwrap_or(false);
+
+    SlideThumbLookup::Pending {
+        fallback: stale_fallback,
+        key,
+        pw,
+        ph,
+        should_spawn,
+    }
+}
+
+/// Runs on a background thread to rasterize a single slide thumbnail into the shared cache.
+#[allow(clippy::too_many_arguments)]
+pub fn render_slide_thumbnail_bg(
+    key: u64,
+    slide: Slide,
+    deck_w: f32,
+    deck_h: f32,
+    pw: u32,
+    ph: u32,
+    project_root: Option<PathBuf>,
+) -> bool {
+    let slide_id = slide.id.clone();
     let mut temp_deck = Deck::new("thumb");
     temp_deck.width = deck_w;
     temp_deck.height = deck_h;
-    temp_deck.slides = vec![slide.clone()];
-    let svg = render_slide_svg(&temp_deck, &temp_deck.slides[0], project_root);
-    let image = svg_to_render_image(&svg, pw, ph)?;
+    temp_deck.slides = vec![slide];
+    let svg = render_slide_svg(&temp_deck, &temp_deck.slides[0], project_root.as_deref());
+    let rendered = svg_to_render_image(&svg, pw, ph);
 
-    if let Ok(mut guard) = slide_thumb_cache().lock() {
-        if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
-            guard.clear();
+    if let Some(image) = rendered {
+        if let Ok(mut guard) = slide_thumb_cache().lock() {
+            if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(key, Arc::clone(&image));
         }
-        guard.insert(key, Arc::clone(&image));
-    }
-    if let Ok(mut guard) = last_slide_thumb_by_id().lock() {
-        if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
-            guard.clear();
+        if let Ok(mut guard) = last_slide_thumb_by_id().lock() {
+            if guard.len() >= MAX_SLIDE_THUMB_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(slide_id, image);
         }
-        guard.insert(slide.id.clone(), Arc::clone(&image));
+        if let Ok(mut set) = in_flight_thumbs().lock() {
+            set.remove(&key);
+        }
+        true
+    } else {
+        if let Ok(mut set) = in_flight_thumbs().lock() {
+            set.remove(&key);
+        }
+        false
     }
-    Some(image)
 }
 
 /// Returns a cached Canva-style sky/cloud/hills thumbnail `RenderImage` for `mask`.

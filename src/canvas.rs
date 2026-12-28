@@ -256,45 +256,62 @@ pub fn render_stage(ws: &DeisgnrWorkspace, cx: &mut Context<DeisgnrWorkspace>) -
         )
 }
 
-/// Renders a pixel-accurate miniature thumbnail of a slide via cached `render_slide_svg`
-/// rasterization (matching gradients, typography, shapes, frames, and rotation 1:1 with export).
-pub fn render_slide_thumbnail(
-    slide: &deisgnr_core::Slide,
-    deck_w: f32,
-    deck_h: f32,
-    thumb_w: f32,
-    thumb_h: f32,
-    project_root: Option<&std::path::Path>,
-) -> gpui::Div {
-    render_slide_thumbnail_ex(slide, deck_w, deck_h, thumb_w, thumb_h, project_root, None, false)
-}
-
+/// Renders a pixel-accurate miniature thumbnail of a slide asynchronously without blocking the UI thread.
+/// On a cache miss, displays the stale thumbnail (if any) or slide background color while rasterizing on
+/// GPUI's background executor, then smoothly swaps in on completion.
 #[allow(clippy::too_many_arguments)]
-pub fn render_slide_thumbnail_ex(
+pub fn render_slide_thumbnail_async(
+    ws: &DeisgnrWorkspace,
     slide: &deisgnr_core::Slide,
     deck_w: f32,
     deck_h: f32,
     thumb_w: f32,
     thumb_h: f32,
     project_root: Option<&std::path::Path>,
-    deck_rev: Option<u64>,
+    slide_rev: Option<u64>,
     freeze_cache: bool,
+    cx: &mut Context<DeisgnrWorkspace>,
 ) -> gpui::Div {
     let bg_color = match &slide.background {
         Fill::Solid { color } => tokens::parse_hex(color),
         Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
     };
 
-    if let Some(rendered) = element_cache::slide_thumbnail_image(
+    let image = match element_cache::lookup_slide_thumbnail(
         slide,
         deck_w,
         deck_h,
         thumb_w,
         thumb_h,
         project_root,
-        deck_rev,
+        slide_rev,
         freeze_cache,
     ) {
+        element_cache::SlideThumbLookup::Hit(img) => Some(img),
+        element_cache::SlideThumbLookup::Pending {
+            fallback,
+            key,
+            pw,
+            ph,
+            should_spawn,
+        } => {
+            if should_spawn {
+                ws.spawn_slide_thumb_render(
+                    key,
+                    slide.clone(),
+                    deck_w,
+                    deck_h,
+                    pw,
+                    ph,
+                    project_root.map(|p| p.to_path_buf()),
+                    cx,
+                );
+            }
+            fallback
+        }
+    };
+
+    if let Some(rendered) = image {
         return div()
             .w(px(thumb_w))
             .h(px(thumb_h))

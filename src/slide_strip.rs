@@ -52,15 +52,17 @@ pub fn render_bottom_slide_strip(
                 ws.prewarm_adjacent_slides(cx);
                 cx.notify();
             }))
-            .child(canvas::render_slide_thumbnail_ex(
+            .child(canvas::render_slide_thumbnail_async(
+                ws,
                 slide,
                 ws.deck.width,
                 ws.deck.height,
                 thumb_w,
                 thumb_h,
                 Some(&ws.handle.root),
-                Some(ws.deck_rev),
+                Some(ws.slide_rev(&slide.id)),
                 ws.drag.is_some(),
+                cx,
             ))
             // Slide index badge in bottom-left corner
             .child(
