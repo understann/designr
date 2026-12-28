@@ -599,7 +599,9 @@ fn render_active_dropdown(
                 _ => None,
             };
             menu = menu
-                .w(px(164.0))
+                .w(px(180.0))
+                .max_h(px(300.0))
+                .overflow_y_scroll()
                 .children(FrameMask::all().iter().copied().map(|m| {
                     let active = current == Some(m);
                     let id_c = id.clone();

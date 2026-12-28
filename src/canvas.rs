@@ -1,4 +1,5 @@
-use crate::design::{Palette, geo, shadow, tokens};
+use crate::design::{Palette, shadow, tokens};
+use crate::element_cache;
 use crate::workspace::{DeisgnrWorkspace, DragMode, DraggedLocalImage, InputFocus, is_supported_image};
 use deisgnr_core::{Element, ElementKind, Fill, FrameMask, ImageFit, ShapeKind, TextAlign};
 use gpui::{
@@ -236,6 +237,27 @@ pub fn render_slide_thumbnail(
                 stroke,
                 corner_radius,
             } => {
+                if !matches!(
+                    shape,
+                    ShapeKind::Rect
+                        | ShapeKind::RoundedRect
+                        | ShapeKind::Pill
+                        | ShapeKind::Ellipse
+                        | ShapeKind::Line
+                ) {
+                    if let Some(rendered) =
+                        element_cache::rasterized_element_image(el, w, h, project_root)
+                    {
+                        return div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(w))
+                            .h(px(h))
+                            .opacity(el.opacity.clamp(0.0, 1.0))
+                            .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+                    }
+                }
                 let bg = match fill {
                     Fill::Solid { color } => tokens::parse_hex(color),
                     Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
@@ -243,6 +265,9 @@ pub fn render_slide_thumbnail(
                 let mut box_el = div().size_full().bg(bg);
                 match shape {
                     ShapeKind::Rect => box_el = box_el.rounded(px(*corner_radius * scale)),
+                    ShapeKind::RoundedRect => {
+                        box_el = box_el.rounded(px((w.min(h) * 0.18).max(*corner_radius * scale)))
+                    }
                     ShapeKind::Pill => box_el = box_el.rounded(px(w.min(h) / 2.0)),
                     ShapeKind::Ellipse => box_el = box_el.rounded(px(w.max(h) / 2.0)),
                     ShapeKind::Line => {
@@ -255,6 +280,7 @@ pub fn render_slide_thumbnail(
                                 .map(|s| tokens::parse_hex(&s.color))
                                 .unwrap_or_else(Palette::foreground));
                     }
+                    _ => {}
                 }
                 if let Some(st) = stroke {
                     if !matches!(shape, ShapeKind::Line) {
@@ -291,27 +317,15 @@ pub fn render_slide_thumbnail(
                 border,
                 ..
             } => {
-                let mut frame = div()
-                    .size_full()
-                    .overflow_hidden()
-                    .bg(tokens::parse_hex("#EAECEF"));
-
-                frame = match mask {
-                    FrameMask::Rect => frame,
-                    FrameMask::RoundedRect => frame.rounded(px(*corner_radius * scale)),
-                    FrameMask::Circle | FrameMask::Pill => frame.rounded(px(w.min(h) / 2.0)),
-                    FrameMask::Squircle => {
-                        frame.rounded(px((w.min(h) * 0.28).max(*corner_radius * scale)))
-                    }
-                    FrameMask::Arch => {
-                        let r = px((w / 2.0).min(h));
-                        frame.rounded_tl(r).rounded_tr(r)
-                    }
-                };
-                if let Some(st) = border {
-                    frame = frame.border_1().border_color(tokens::parse_hex(&st.color));
-                }
-
+                let is_simple_mask = matches!(
+                    mask,
+                    FrameMask::Rect
+                        | FrameMask::RoundedRect
+                        | FrameMask::Circle
+                        | FrameMask::Squircle
+                        | FrameMask::Arch
+                        | FrameMask::Pill
+                );
                 let resolved = src.as_deref().and_then(|s| {
                     let p = std::path::PathBuf::from(s);
                     let full = if p.is_absolute() {
@@ -323,14 +337,49 @@ pub fn render_slide_thumbnail(
                     };
                     full.exists().then_some(full)
                 });
-                if let Some(img_path) = resolved {
-                    let obj_fit = match fit {
-                        ImageFit::Cover => ObjectFit::Cover,
-                        ImageFit::Contain => ObjectFit::Contain,
-                    };
-                    frame.child(img(img_path).size_full().object_fit(obj_fit))
+
+                if !is_simple_mask || resolved.is_none() {
+                    if let Some(rendered) =
+                        element_cache::rasterized_element_image(el, w, h, project_root)
+                    {
+                        div()
+                            .size_full()
+                            .child(img(rendered).size_full().object_fit(ObjectFit::Fill))
+                    } else {
+                        div().size_full().bg(tokens::parse_hex("#EAECEF"))
+                    }
                 } else {
-                    frame
+                    let mut frame = div()
+                        .size_full()
+                        .overflow_hidden()
+                        .bg(tokens::parse_hex("#EAECEF"));
+
+                    frame = match mask {
+                        FrameMask::Rect => frame,
+                        FrameMask::RoundedRect => frame.rounded(px(*corner_radius * scale)),
+                        FrameMask::Circle | FrameMask::Pill => frame.rounded(px(w.min(h) / 2.0)),
+                        FrameMask::Squircle => {
+                            frame.rounded(px((w.min(h) * 0.28).max(*corner_radius * scale)))
+                        }
+                        FrameMask::Arch => {
+                            let r = px((w / 2.0).min(h));
+                            frame.rounded_tl(r).rounded_tr(r)
+                        }
+                        _ => frame,
+                    };
+                    if let Some(st) = border {
+                        frame = frame.border_1().border_color(tokens::parse_hex(&st.color));
+                    }
+
+                    if let Some(img_path) = resolved {
+                        let obj_fit = match fit {
+                            ImageFit::Cover => ObjectFit::Cover,
+                            ImageFit::Contain => ObjectFit::Contain,
+                        };
+                        frame.child(img(img_path).size_full().object_fit(obj_fit))
+                    } else {
+                        frame
+                    }
                 }
             }
         };
@@ -451,6 +500,22 @@ fn render_element_visual(
             stroke,
             corner_radius,
         } => {
+            if !matches!(
+                shape,
+                ShapeKind::Rect
+                    | ShapeKind::RoundedRect
+                    | ShapeKind::Pill
+                    | ShapeKind::Ellipse
+                    | ShapeKind::Line
+            ) {
+                if let Some(rendered) =
+                    element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
+                {
+                    return div()
+                        .size_full()
+                        .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+                }
+            }
             let bg = match fill {
                 Fill::Solid { color } => tokens::parse_hex(color),
                 Fill::LinearGradient { from, .. } => tokens::parse_hex(from),
@@ -459,6 +524,9 @@ fn render_element_visual(
             match shape {
                 ShapeKind::Rect => {
                     box_el = box_el.rounded(px(*corner_radius * scale));
+                }
+                ShapeKind::RoundedRect => {
+                    box_el = box_el.rounded(px((w.min(h) * 0.18).max(*corner_radius * scale)));
                 }
                 ShapeKind::Pill => {
                     box_el = box_el.rounded(px(w.min(h) / 2.0));
@@ -476,6 +544,7 @@ fn render_element_visual(
                             .map(|s| tokens::parse_hex(&s.color))
                             .unwrap_or_else(Palette::foreground));
                 }
+                _ => {}
             }
             if let Some(st) = stroke {
                 if !matches!(shape, ShapeKind::Line) {
@@ -509,13 +578,38 @@ fn render_element_visual(
             fit,
             corner_radius,
             border,
-            placeholder_label,
             ..
         } => {
+            let resolved_path = src
+                .as_deref()
+                .map(|s| handle.resolve_asset_path(s))
+                .filter(|p| p.exists());
+
+            let is_simple_mask = matches!(
+                mask,
+                FrameMask::Rect
+                    | FrameMask::RoundedRect
+                    | FrameMask::Circle
+                    | FrameMask::Squircle
+                    | FrameMask::Arch
+                    | FrameMask::Pill
+            );
+
+            // Empty frames show Canva-style sky/cloud/hills art; complex masks use SVG rasterized clipping
+            if resolved_path.is_none() || !is_simple_mask {
+                if let Some(rendered) =
+                    element_cache::rasterized_element_image(el, w, h, Some(&handle.root))
+                {
+                    return div()
+                        .size_full()
+                        .child(img(rendered).size_full().object_fit(ObjectFit::Fill));
+                }
+            }
+
             let mut frame = div()
                 .size_full()
                 .overflow_hidden()
-                .bg(tokens::parse_hex("#F0F1F2"))
+                .bg(tokens::parse_hex("#E6F2FF"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -524,8 +618,7 @@ fn render_element_visual(
             frame = match mask {
                 FrameMask::Rect => frame,
                 FrameMask::RoundedRect => frame.rounded(px(*corner_radius * scale)),
-                FrameMask::Circle => frame.rounded(px(w.min(h) / 2.0)),
-                FrameMask::Pill => frame.rounded(px(w.min(h) / 2.0)),
+                FrameMask::Circle | FrameMask::Pill => frame.rounded(px(w.min(h) / 2.0)),
                 FrameMask::Squircle => {
                     frame.rounded(px((w.min(h) * 0.28).max(*corner_radius * scale)))
                 }
@@ -533,16 +626,12 @@ fn render_element_visual(
                     let r = px((w / 2.0).min(h));
                     frame.rounded_tl(r).rounded_tr(r)
                 }
+                _ => frame,
             };
 
             if let Some(st) = border {
                 frame = frame.border_1().border_color(tokens::parse_hex(&st.color));
             }
-
-            let resolved_path = src
-                .as_deref()
-                .map(|s| handle.resolve_asset_path(s))
-                .filter(|p| p.exists());
 
             if let Some(img_path) = resolved_path {
                 let obj_fit = match fit {
@@ -551,34 +640,7 @@ fn render_element_visual(
                 };
                 frame.child(img(img_path).size_full().object_fit(obj_fit))
             } else {
-                frame.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(12.0))
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(geo::radius_row())
-                                .bg(Palette::popover())
-                                .border_1()
-                                .border_color(Palette::border())
-                                .text_size(px(10.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(Palette::foreground())
-                                .child(format!("Frame · {}", mask.label())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(Palette::muted_foreground())
-                                .text_center()
-                                .child(placeholder_label.clone()),
-                        ),
-                )
+                frame
             }
         }
     }

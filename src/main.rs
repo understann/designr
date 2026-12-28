@@ -1,6 +1,7 @@
 mod ai_panel;
 mod canvas;
 mod design;
+mod element_cache;
 mod home;
 mod inspector;
 mod left_rail;

@@ -1,6 +1,6 @@
 use crate::canvas;
 use crate::design::{Palette, components, shadow, tokens};
-use crate::workspace::DeisgnrWorkspace;
+use crate::workspace::{DeisgnrWorkspace, InputFocus};
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, px, prelude::FluentBuilder,
@@ -44,7 +44,9 @@ pub fn render_bottom_slide_strip(
             .cursor_pointer()
             .overflow_hidden()
             .relative()
-            .on_click(cx.listener(move |ws, _, _, cx| {
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                ws.focus_handle.focus(window, cx);
+                ws.input_focus = InputFocus::SlideStrip;
                 ws.active_slide = i;
                 ws.select_element(None);
                 cx.notify();

@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use deisgnr_core::{
-    ElementKind, ProjectHandle, export_deck_pdf, export_deck_pngs, list_local_images,
+    ElementKind, ExportQuality, ProjectHandle, export_deck_pdf_with_scale, export_deck_pngs,
+    list_local_images,
 };
 use std::env;
 use std::path::PathBuf;
@@ -65,29 +66,56 @@ fn main() -> Result<()> {
         "export" => {
             let dir = PathBuf::from(args.get(1).map(String::as_str).unwrap_or("."));
             let (handle, deck) = ProjectHandle::open_or_create(&dir)?;
-            let mut did_export = false;
+            let mut quality = ExportQuality::High1080p;
+            let mut pdf_out: Option<PathBuf> = None;
+            let mut png_out: Option<PathBuf> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--quality" => {
+                        let q = args
+                            .get(i + 1)
+                            .map(String::as_str)
+                            .expect("missing value after --quality (low|1080p|4k)");
+                        quality = match q.to_ascii_lowercase().as_str() {
+                            "low" | "720p" => ExportQuality::Low,
+                            "1080p" | "hd" | "standard" => ExportQuality::High1080p,
+                            "4k" | "uhd" | "high" => ExportQuality::High4K,
+                            other => bail!("Unknown quality '{other}' (expected low, 1080p, or 4k)"),
+                        };
+                        i += 2;
+                    }
                     "--pdf" => {
-                        let out = PathBuf::from(args.get(i + 1).expect("missing path after --pdf"));
-                        export_deck_pdf(&deck, Some(&handle.root), &out)?;
-                        println!("Exported PDF -> {}", out.display());
-                        did_export = true;
+                        pdf_out = Some(PathBuf::from(
+                            args.get(i + 1).expect("missing path after --pdf"),
+                        ));
                         i += 2;
                     }
                     "--png" => {
-                        let out_dir = PathBuf::from(args.get(i + 1).expect("missing dir after --png"));
-                        let files = export_deck_pngs(&deck, Some(&handle.root), &out_dir, 1.0)?;
-                        println!("Exported {} PNG slide(s) -> {}", files.len(), out_dir.display());
-                        did_export = true;
+                        png_out = Some(PathBuf::from(
+                            args.get(i + 1).expect("missing dir after --png"),
+                        ));
                         i += 2;
                     }
                     other => bail!("Unknown flag: {other}"),
                 }
             }
-            if !did_export {
+            let scale = quality.scale_for_deck(deck.width, deck.height);
+            let (pw, ph) = quality.pixel_dimensions(deck.width, deck.height);
+            if pdf_out.is_none() && png_out.is_none() {
                 bail!("Specify --pdf <out.pdf> and/or --png <out_dir>");
+            }
+            if let Some(out) = pdf_out {
+                export_deck_pdf_with_scale(&deck, Some(&handle.root), &out, scale)?;
+                println!("Exported PDF ({pw}x{ph}) -> {}", out.display());
+            }
+            if let Some(out_dir) = png_out {
+                let files = export_deck_pngs(&deck, Some(&handle.root), &out_dir, scale)?;
+                println!(
+                    "Exported {} PNG slide(s) ({pw}x{ph}) -> {}",
+                    files.len(),
+                    out_dir.display()
+                );
             }
         }
         _ => print_usage(),
@@ -99,5 +127,5 @@ fn print_usage() {
     println!("designr-cli — AI agent helper for designr slide projects");
     println!("  designr-cli inspect <project_dir>");
     println!("  designr-cli validate <project_dir>");
-    println!("  designr-cli export <project_dir> [--pdf out.pdf] [--png out_dir]");
+    println!("  designr-cli export <project_dir> [--quality low|1080p|4k] [--pdf out.pdf] [--png out_dir]");
 }
